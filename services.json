@@ -391,13 +391,7 @@
       "ssh_alias": null,
       "role": "service-host",
       "status": "active",
-      "llm_servers": [
-        {
-          "type": "ollama",
-          "port": 11434,
-          "protocol": "ollama"
-        }
-      ],
+      "llm_servers": [],
       "monitor": true
     },
     {
