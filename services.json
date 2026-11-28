@@ -424,7 +424,7 @@
           "protocol": "openai"
         }
       ],
-      "monitor": false
+      "monitor": true
     },
     {
       "name": "orin",
