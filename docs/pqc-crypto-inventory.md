@@ -28,16 +28,17 @@ hashes are treated as adequate for now.
 
 | Area | Primitive in use (from source/docs) | Class | Data lifetime / HNDL | Crypto-agility | Disposition |
 |---|---|---|---|---|---|
-| Hugin task signing (`hugin/docs/security/task-signing.md`) | HMAC-SHA256, per-submitter shared secrets | Symmetric | Short-lived authentication tags | High: algorithm is documented as swappable | Adequate; no action |
-| Autonomy owner authorization (`scripts/sign-autonomy-owner-authorization.sh`, `verify-…mjs`) | Ed25519 signatures | **Public-key signature** | Authorizations are bounded/expiring; forgery risk, not HNDL | Medium: scripted, schema-versioned contract | Track; plan a hybrid/ML-DSA-capable signature scheme when tooling exists |
-| Munin OAuth/bearer (`munin-memory/src/oauth.ts`, `security.ts`) | AES-256-GCM wrapping of client secrets, PKCE S256, SHA-256 token hashes | Symmetric/hash | Long-lived stored data, but at-rest symmetric | High | Adequate; no action |
-| Offsite backups (munin-memory, Mimir, Brokkr) | rclone `crypt` (client-side, symmetric) | Symmetric | Long-lived; no public-key step in the data path | Medium: crypt key custody is per service | Adequate; transport to the remote is the TLS row below |
+| Task signing and tokens (Hugin `docs/security/task-signing.md`, Ratatoskr `src/task-signing.ts`, Mimir `src/share-token.ts`, Hugin broker attestations/receipts, Munin cursors) | HMAC-SHA256 with shared secrets | Symmetric | Short-lived authentication tags | Medium: Hugin's format carries a versioned `v2:` prefix and the doc names Ed25519 as a possible upgrade | Adequate; no action |
+| Autonomy authorizations and proposals: owner/recovery-worker keys (`scripts/sign-autonomy-owner-authorization.sh`, `verify-…mjs`, Hugin `src/autonomy/w0-authority.ts`, gille-inference `roster-proposal.ts`, Brokkr `node-inventory.mjs`, `relocation-planner.mjs`, `lib/autonomy-authorization.mjs`) | Ed25519 signatures | **Public-key signature** | Authorizations are bounded/expiring; forgery risk, not HNDL | Medium: scripted, schema-versioned contract | Track; plan a hybrid/ML-DSA-capable signature scheme when tooling exists |
+| Munin OAuth/bearer (`munin-memory/src/oauth.ts`, `security.ts`) | AES-256-GCM wrapping of client secrets, PKCE (handled by the OAuth SDK; `code_challenge` is stored), SHA-256 token hashes | Symmetric/hash | Long-lived stored data, but at-rest symmetric | High | Adequate; no action |
+| Offsite backups (munin-memory `docs/offsite-backup.md`, Mimir `docs/offsite-backup.md`, Brokkr `docs/archive-offsite.md`) | rclone `crypt` (client-side, symmetric) | Symmetric | Long-lived; no public-key step in the data path | Medium: crypt key custody is per service | Adequate; transport to the remote is the TLS row below |
 | SSH access and host keys (Brokkr runbooks) | Ed25519 user/host keys; `ed25519-sk` for the M5 backup key | **Public-key signature** + KEX negotiated by OpenSSH | Interactive sessions: HNDL applies to the KEX | High: sshd config is host-owned | **Live check**: confirm a PQ-hybrid KEX (`sntrup761x25519-sha512`, default since OpenSSH 9.0, or `mlkem768x25519-sha256`, since 9.9) is negotiated for every client/server pair, including macOS clients, then pin KexAlgorithms; host-key signatures follow OpenSSH's PQ signature roadmap |
-| Tailscale mesh (all service-to-service traffic, `docs/network-operating-model.md`) | WireGuard (Curve25519, ChaCha20-Poly1305) | **Public-key KEX, no PQ today** | Everything inter-node rides this; HNDL is the main exposure | Low: vendor-controlled | Track upstream; inventory the inner protocols (plain-HTTP service calls, DERP-relayed traffic) that rely on the mesh alone; keep payload-level protections (bearer auth, encrypted backups) so the mesh is not the only layer |
+| Tailscale mesh (all service-to-service traffic, `docs/network-operating-model.md`) | WireGuard (Curve25519, ChaCha20-Poly1305; general knowledge, not stated in our docs) | **Public-key KEX, no PQ today** | Everything inter-node rides this; HNDL is the main exposure | Low: vendor-controlled | Track upstream; inventory the inner protocols (plain-HTTP service calls, DERP-relayed traffic) that rely on the mesh alone; keep payload-level protections (bearer auth, encrypted backups) so the mesh is not the only layer |
 | Public ingress (Cloudflare edge to clients, per `docs/threat-model.md`) | TLS terminated at the vendor edge | **Public-key KEX/certs** | Browser/client sessions | Vendor-controlled | **Live check**: confirm the edge negotiates hybrid `X25519MLKEM768` with a current client, and check the origin leg (tunnel to edge) as well |
 | Third-party APIs (LLM providers, GitHub, Plane, Telegram) | Vendor TLS | Vendor-controlled | Prompts/code in transit | Vendor-controlled | Track vendor announcements; nothing to configure locally |
-| Git/commit/PR integrity | SHA-1 object IDs only (git); no signing scheme of our own | Hash | n/a | n/a | No action |
-| Weak primitives in own code (MD5, SHA-1, RSA, DSA) | None found outside git SHAs in test fixtures and benchmark metadata | — | — | — | None |
+| Git/commit/PR integrity | SHA-1 object IDs (git); signing schemes of our own are the HMAC and Ed25519 rows above | Hash | n/a | n/a | No action |
+| Weak primitives in own code (MD5, SHA-1, RSA, DSA) | Non-security uses only: MD5 alert fingerprint (`heimdall/src/munin-sync.js`), SHA-1 file hash and name suffix (`grimnir/scripts/output-audit.py`, `gille-inference/src/homeserver/deep-research-cli.ts`); no RSA/DSA found | Hash (non-security) | n/a | n/a | Optional cleanup to SHA-256; not a PQC item |
+| Heimdall | SHA-256 digests; SSH probes use Ed25519 keys | Hash + public-key signature | Telemetry | Medium | Covered by the SSH row; no action |
 
 ## Prioritised plan
 
@@ -45,7 +46,7 @@ hashes are treated as adequate for now.
    a current client; owner-run, so it is a ticket and not something this document can assert.
 2. **Tailscale post-quantum**: track upstream; decision point is when the vendor ships a PQ
    handshake. Until then, do not rely on the mesh as the only confidentiality layer.
-3. **Owner-authorization signatures** (Ed25519): schema already versioned; adopt a
+3. **Ed25519 authorization/proposal signatures** (Hugin, gille-inference, Brokkr, Grimnir; the main public-key surface): schema already versioned; adopt a
    hybrid/ML-DSA scheme when the verifying tools support it. Low urgency (short-lived, not HNDL).
 4. **Inventory upkeep**: re-run this review when a component adds public-key cryptography or a
    transport; record new algorithms in the owning repository's docs.
