@@ -184,6 +184,9 @@ the annotation, not only the filename.
   activation
 - `docs/security-review-2026-11-03.md` — Reconciliation evidence note for the threat-model update:
   source, ticket, and live-evidence limits; no risk acceptance or activation authority
+- `docs/pqc-crypto-inventory.md` — Estate crypto inventory and PQC/AI-cryptanalysis exposure
+  assessment (GOPS-25, 2026-12-03): source-level only, with live SSH/Cloudflare/Tailscale checks left
+  as open actions; it records no key material and authorizes no change
 - `docs/tenant-contract.md` — The minimal agent↔substrate contract any agent must satisfy to act
   through the substrate (Munin access, gateway routing, safety gating, audit emission) plus a cheap
   validation plan
