@@ -187,6 +187,10 @@ the annotation, not only the filename.
 - `docs/pqc-crypto-inventory.md` — Estate crypto inventory and PQC/AI-cryptanalysis exposure
   assessment (GOPS-25, 2026-12-03): source-level only, with live SSH/Cloudflare/Tailscale checks left
   as open actions; it records no key material and authorizes no change
+- `docs/evaluation-openshell-wag-2026-12-09.md` — Evaluation (GRIM-255) of OpenShell (agent sandbox
+  runtime) and the Workload Authorization Grant against Grimnir's confinement and credential gaps:
+  measured prover and kernel-probe results, verdicts, and follow-up tickets; it authorizes no install
+  or deployment
 - `docs/tenant-contract.md` — The minimal agent↔substrate contract any agent must satisfy to act
   through the substrate (Munin access, gateway routing, safety gating, audit emission) plus a cheap
   validation plan
