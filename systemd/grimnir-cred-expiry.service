@@ -1,0 +1,30 @@
+[Unit]
+Description=Grimnir credential expiry check — alerts on expiring or expired credentials
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=magnus
+WorkingDirectory=/home/magnus/repos/grimnir
+# Private registry (grimnir-ops). Holds metadata only, no secret values.
+Environment=CRED_REGISTRY=/home/magnus/repos/grimnir-ops/credentials/registry.json
+ExecStart=/usr/bin/bash scripts/cred-expiry-notify.sh
+TimeoutStartSec=60
+
+ProtectSystem=strict
+ReadOnlyPaths=/home/magnus/repos
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+SystemCallArchitectures=native
