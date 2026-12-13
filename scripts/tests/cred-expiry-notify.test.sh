@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Hermetic tests for scripts/cred-expiry-notify.sh (GRIM-249). Notify lib is stubbed.
+# shellcheck disable=SC2015
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT

@@ -12,7 +12,7 @@
 # Known gap: no dedup, so a persistent problem alerts daily.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=scripts/lib/notify.sh
+# shellcheck disable=SC1091
 source "${CRED_NOTIFY_LIB:-$ROOT/scripts/lib/notify.sh}"
 
 WARN_DAYS=30
