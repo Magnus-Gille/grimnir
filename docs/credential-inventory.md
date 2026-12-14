@@ -44,4 +44,8 @@ caught BEFORE the issuer revokes the old credential. Verify with `scripts/munin-
 authenticated call with the installed credential; `munin-admin principals test` only evaluates ACL rules and cannot
 prove a token works.
 
+## Scheduled check
+
+`scripts/cred-expiry-notify.sh` wraps `cred-status.py` for a timer: it sends one Telegram alert (via `scripts/lib/notify.sh`) naming credential ids, state and days when anything is expired, expiring, flagged or the registry is invalid, and stays silent otherwise. Units `systemd/grimnir-cred-expiry.service` / `.timer` run it daily 07:30 with `CRED_REGISTRY` pointing at the private registry checkout. Installing the units on a host is an owner step (not done by this change); `--dry-run` previews the alert.
+
 Still open: OAuth wrap-key rotation (MUNIN-440; design proposal in the Munin repo).
