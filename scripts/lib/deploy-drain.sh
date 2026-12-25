@@ -26,8 +26,8 @@ deploy_drain_validate_config() {
   fi
 
   for val in "$timeout_ms" "$hold_ms" "$min_rem_ms"; do
-    if [[ ! "$val" =~ ^[0-9]+$ ]]; then
-      echo "ERROR: drain timings must be non-negative integers" >&2
+    if [[ ! "$val" =~ ^(0|[1-9][0-9]*)$ ]]; then
+      echo "ERROR: drain timings must be non-negative decimal integers without leading zeros" >&2
       return 1
     fi
   done
@@ -80,8 +80,7 @@ env_file=${q_env_file}
 if [ ! -r "\$env_file" ]; then
   exit 4
 fi
-token="\$(sed -n 's/^HUGIN_MAINTENANCE_TOKEN=//p' "\$env_file" | head -n 1)"
-token="\${token%\\r}"
+token="\$(sed -n 's/^HUGIN_MAINTENANCE_TOKEN=//p' "\$env_file" | head -n 1 | tr -d '\\r')"
 if [ -z "\$token" ]; then
   exit 4
 fi
@@ -130,4 +129,35 @@ deploy_drain_is_cap_spent() {
       }
     });
   '
+}
+
+# Best-effort resume helper bound to active drain state (safe to call from traps).
+DRAIN_ACTIVE=0
+DRAIN_ACTIVE_REMOTE=""
+DRAIN_ACTIVE_PATH=""
+DRAIN_ACTIVE_PORT=""
+
+deploy_drain_arm() {
+  DRAIN_ACTIVE=1
+  DRAIN_ACTIVE_REMOTE="$1"
+  DRAIN_ACTIVE_PATH="$2"
+  DRAIN_ACTIVE_PORT="$3"
+}
+
+deploy_drain_disarm() {
+  DRAIN_ACTIVE=0
+  DRAIN_ACTIVE_REMOTE=""
+  DRAIN_ACTIVE_PATH=""
+  DRAIN_ACTIVE_PORT=""
+}
+
+deploy_drain_release_if_active() {
+  if (( DRAIN_ACTIVE == 1 )); then
+    local remote="$DRAIN_ACTIVE_REMOTE" path="$DRAIN_ACTIVE_PATH" port="$DRAIN_ACTIVE_PORT"
+    local resume_cmd
+    deploy_drain_disarm
+    resume_cmd="$(deploy_drain_remote_command resume "$path" "$port")" || return 0
+    ssh -o ConnectTimeout=10 "$remote" "$resume_cmd" >/dev/null ||
+      echo "WARNING: drain resume failed; lease expiry or restart reopens admission" >&2
+  fi
 }

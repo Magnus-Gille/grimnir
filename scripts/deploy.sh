@@ -24,6 +24,10 @@ source "$SCRIPT_DIR/lib/deploy-drain.sh"
 if ! deploy_drain_validate_config; then
   exit 1
 fi
+trap 'deploy_drain_release_if_active' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Validate the full registry before producing JSON Lines deploy records. No
 # network or filesystem mutation occurs before this gate passes.
@@ -557,20 +561,20 @@ deploy_service() {
   fi
 
   # Optional maintenance drain for hugin (GRIM-250). Default off (GRIMNIR_DEPLOY_DRAIN=0).
-  # When enabled, drain fails closed before marker invalidation and resumes on any error.
-  local drain_active=0 drain_cmd="" drain_json="" drain_rc=0 drain_instance="" resume_cmd=""
+  # When enabled, drain fails closed before marker invalidation and resumes on any error or signal.
+  local drain_cmd="" drain_json="" drain_rc=0 drain_instance=""
   if [[ "$name" == "hugin" && "${GRIMNIR_DEPLOY_DRAIN:-0}" == "1" && -n "$health_port" && "$health_port" != "null" ]]; then
     echo "==> Draining hugin task admission (GRIMNIR_DEPLOY_DRAIN=1)..."
     drain_cmd="$(deploy_drain_remote_command drain "$deploy_path" "$health_port" "${GRIMNIR_DEPLOY_DRAIN_TIMEOUT_MS:-120000}" "${GRIMNIR_DEPLOY_DRAIN_HOLD_MS:-900000}")"
-    drain_active=1
+    deploy_drain_arm "$remote" "$deploy_path" "$health_port"
     drain_json="$(ssh -o ConnectTimeout=10 "$remote" "$drain_cmd")" || drain_rc=$?
     if (( drain_rc != 0 )); then
       if (( drain_rc == 4 )); then
-        drain_active=0
+        deploy_drain_disarm
         echo "ERROR: maintenance drain unavailable (HUGIN_MAINTENANCE_TOKEN missing or disabled)" >&2
       elif (( drain_rc == 9 )); then
         if printf '%s' "$drain_json" | deploy_drain_is_cap_spent; then
-          drain_active=0
+          deploy_drain_disarm
           echo "ERROR: drain refused (60-minute hold cap spent, state open); deploy aborted" >&2
         else
           echo "ERROR: hugin busy (admitted work did not finish before timeout); deploy aborted" >&2
@@ -578,10 +582,7 @@ deploy_service() {
       else
         echo "ERROR: maintenance drain failed (exit ${drain_rc}); deploy aborted" >&2
       fi
-      if (( drain_active == 1 )); then
-        resume_cmd="$(deploy_drain_remote_command resume "$deploy_path" "$health_port")"
-        ssh -o ConnectTimeout=10 "$remote" "$resume_cmd" >/dev/null || echo "WARNING: drain resume failed; lease expiry or restart reopens admission" >&2
-      fi
+      deploy_drain_release_if_active
       echo -e "${RED}FAILED${NC}"
       results+=("${RED}✗${NC} ${name}")
       fail=$((fail + 1))
@@ -589,8 +590,7 @@ deploy_service() {
     fi
     if ! drain_instance="$(printf '%s' "$drain_json" | deploy_drain_parse_ready)"; then
       echo "ERROR: drain response was not a ready snapshot; deploy aborted" >&2
-      resume_cmd="$(deploy_drain_remote_command resume "$deploy_path" "$health_port")"
-      ssh -o ConnectTimeout=10 "$remote" "$resume_cmd" >/dev/null || echo "WARNING: drain resume failed; lease expiry or restart reopens admission" >&2
+      deploy_drain_release_if_active
       echo -e "${RED}FAILED${NC}"
       results+=("${RED}✗${NC} ${name}")
       fail=$((fail + 1))
@@ -600,10 +600,7 @@ deploy_service() {
   fi
 
   if ! invalidate_remote_deploy_marker "$remote" "$deploy_path"; then
-    if (( drain_active == 1 )); then
-      resume_cmd="$(deploy_drain_remote_command resume "$deploy_path" "$health_port")"
-      ssh -o ConnectTimeout=10 "$remote" "$resume_cmd" >/dev/null || echo "WARNING: drain resume failed; lease expiry or restart reopens admission" >&2
-    fi
+    deploy_drain_release_if_active
     echo -e "${RED}FAILED${NC}"
     results+=("${RED}✗${NC} ${name}")
     fail=$((fail + 1))
@@ -921,6 +918,7 @@ deploy_service() {
         fail=$((fail + 1))
         return
       fi
+      deploy_drain_disarm
       echo -e "${GREEN}OK${NC}"
       results+=("${GREEN}✓${NC} ${name}")
       pass=$((pass + 1))
@@ -932,6 +930,7 @@ deploy_service() {
       results+=("${RED}✗${NC} ${name}")
       fail=$((fail + 1))
     elif echo "$output" | grep -q "DEPLOY_OK"; then
+      deploy_drain_disarm
       echo -e "${GREEN}OK${NC}"
       results+=("${GREEN}✓${NC} ${name}")
       pass=$((pass + 1))
@@ -988,6 +987,7 @@ for entry in "${SERVICES[@]}"; do
 
   expected_revision=$(expected_revision_for_service "$name")
   deploy_service "$name" "$repo" "$host" "$deploy_path" "$unit_type" "$needs_build" "${unit_scope:-system}" "${deploy_mode:-rsync}" "${units_json:-[]}" "${rsync_excludes_json:-[]}" "${health_port:-}" "${persistent_paths_json:-[]}" "${systemd_runtime_json:-null}" "${health_check_json:-null}" "$expected_revision" "$external_env_files"
+  deploy_drain_release_if_active
 done
 
 # Summary
