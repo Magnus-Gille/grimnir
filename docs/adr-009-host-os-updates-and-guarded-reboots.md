@@ -1,11 +1,11 @@
 # ADR-009: Host OS updates and guarded reboots (owner policy outside the ADR-008 lane)
 
-- **Status:** accepted on merge — owner decision recorded 2026-10-26
-- **Date:** 2026-10-26
+- **Status:** accepted on merge — owner decision recorded 2026-10-26; amended 2026-12-25 (`GRIM-264`)
+- **Date:** 2026-10-26 (amended 2026-12-25)
 - **Decision owner:** Magnus (owner host policy); Grimnir system architecture records it
 - **Implementing component:** Brokkr (apt policy, patching setup, guarded-reboot job)
-- **Approved hosts:** `huginmunin` (Debian/Raspberry Pi OS control node) and `m5` (Ubuntu
-  inference node), by their `services.json` node IDs
+- **Approved hosts:** `huginmunin` (Debian/Raspberry Pi OS control node), `m5` (Ubuntu
+  inference node), and `nas` (storage node), by their `services.json` node IDs
 - **Related:** [ADR-008](adr-008-autonomy-constitution.md) (unchanged),
   [failure-recovery.md](failure-recovery.md), [maintenance-policy-contract.md](maintenance-policy-contract.md),
   [authority.md](authority.md)
@@ -69,13 +69,20 @@ moving alias such as `stable`, so a release upgrade can never happen automatical
   release codename and its `-updates` pocket, plus the existing `-security` baseline
   (`label=Debian-Security`); the Raspberry Pi archive
   (`origin=Raspberry Pi Foundation,label=Raspberry Pi Foundation`, release codename), which carries
-  the kernel, boot firmware files and `rpi-eeprom`; the Claude Code repository
+  the kernel, boot firmware files and `rpi-eeprom`; Tailscale
+  (`origin=Tailscale,label=Tailscale`, release codename); the Claude Code repository
   (`origin=Anthropic,label=Anthropic,codename=stable`); GitHub CLI
-  (`origin=gh,label=gh,codename=stable`).
+  (`origin=gh,label=gh,codename=stable`). The third-party `chatgpt` apt repository on
+  `huginmunin` is **not** admitted and must be removed (owner decision 2026-12-25, `GRIM-264`).
 - **`m5` (Ubuntu):** the distribution defaults (release, `-security`, ESM) plus `-updates`
   (`origin=Ubuntu,label=Ubuntu,archive=<codename>-updates`); Tailscale
   (`origin=Tailscale,label=Tailscale`, release codename); the Claude Code repository (as above).
   Not `-backports` and not `-proposed`.
+- **`nas` (storage node, enrolled 2026-12-25 via `GRIM-264`):** distribution defaults (release,
+  `-security`) plus the release codename's `-updates` pocket, and Tailscale
+  (`origin=Tailscale,label=Tailscale`, release codename). Not `-backports` and not `-proposed`.
+  Exact vendor/distro origin strings must be verified with `unattended-upgrade --dry-run -d` on
+  `nas` when Brokkr enrolls it.
 
 Every vendor repository is admitted only by this exact origin, label and codename/channel match;
 a repository or channel not listed here is never admitted, and each host's
@@ -226,9 +233,28 @@ uses the narrow exception recorded there:
 - No agent- or model-driven maintenance and no package downgrades.
 - No flashing of non-volatile firmware other than the Raspberry Pi bootloader EEPROM on
   `huginmunin`.
-- No hosts beyond `huginmunin` and `m5`, and no macOS workstation updates.
+- No hosts beyond `huginmunin`, `m5`, and `nas`, and no macOS workstation (`laptop`) updates.
+  `orin`, `skald`, and `munin-zero` remain security-only / manual until online and on the tailnet
+  (currently recorded as `powered-off` in `services.json`; owner decision 2026-12-25, `GRIM-264`).
 - No change to ADR-008, its constitution, coverage registry or protected lanes, and no change to
   `maintenance-policy` v1.
+
+## 2026-12-25 amendment (`GRIM-264`)
+
+Owner decisions recorded for the 2026-12-25 Brokkr fleet update audit:
+
+- **Host scope:** `nas` is enrolled in ADR-009 (regular OS updates + guarded reboot, staggered at
+  least two hours from `huginmunin` and `m5`, with peer reachability guard and a one-week
+  report-only rollout before switching to reboot mode). `orin`, `skald`, and `munin-zero` stay
+  security-only / manual until online and on the tailnet (`services.json` already tracks them as
+  `powered-off`). `laptop` (macOS) remains out of scope.
+- **`huginmunin` origins:** Tailscale (`origin=Tailscale,label=Tailscale`, release codename) is
+  added to section 2. The `chatgpt` apt repository on `huginmunin` is excluded and scheduled for
+  removal by Brokkr.
+- **Tailscale node naming:** Operational MagicDNS hostnames (`m5`, `orin-nano`) replace raw
+  Tailscale IPs as the preferred `hostname` values in the owner-only operational map
+  (`~/.config/grimnir/operational-map.json`). Public `services.json` (`public-v1`) continues to
+  use `<node-id>.invalid` placeholders per [operational-discovery.md](operational-discovery.md).
 
 ## Verification
 
