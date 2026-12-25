@@ -18,6 +18,12 @@ SYSTEMD_RENDER_HELPER="$SCRIPT_DIR/lib/render-systemd-units.sh"
 source "$SCRIPT_DIR/lib/deploy-safety.sh"
 # shellcheck source=scripts/lib/deploy-source.sh
 source "$SCRIPT_DIR/lib/deploy-source.sh"
+# shellcheck source=scripts/lib/deploy-drain.sh
+source "$SCRIPT_DIR/lib/deploy-drain.sh"
+
+if ! deploy_drain_validate_config; then
+  exit 1
+fi
 
 # Validate the full registry before producing JSON Lines deploy records. No
 # network or filesystem mutation occurs before this gate passes.
@@ -550,7 +556,54 @@ deploy_service() {
     fi
   fi
 
+  # Optional maintenance drain for hugin (GRIM-250). Default off (GRIMNIR_DEPLOY_DRAIN=0).
+  # When enabled, drain fails closed before marker invalidation and resumes on any error.
+  local drain_active=0 drain_cmd="" drain_json="" drain_rc=0 drain_instance="" resume_cmd=""
+  if [[ "$name" == "hugin" && "${GRIMNIR_DEPLOY_DRAIN:-0}" == "1" && -n "$health_port" && "$health_port" != "null" ]]; then
+    echo "==> Draining hugin task admission (GRIMNIR_DEPLOY_DRAIN=1)..."
+    drain_cmd="$(deploy_drain_remote_command drain "$deploy_path" "$health_port" "${GRIMNIR_DEPLOY_DRAIN_TIMEOUT_MS:-120000}" "${GRIMNIR_DEPLOY_DRAIN_HOLD_MS:-900000}")"
+    drain_active=1
+    drain_json="$(ssh -o ConnectTimeout=10 "$remote" "$drain_cmd")" || drain_rc=$?
+    if (( drain_rc != 0 )); then
+      if (( drain_rc == 4 )); then
+        drain_active=0
+        echo "ERROR: maintenance drain unavailable (HUGIN_MAINTENANCE_TOKEN missing or disabled)" >&2
+      elif (( drain_rc == 9 )); then
+        if printf '%s' "$drain_json" | deploy_drain_is_cap_spent; then
+          drain_active=0
+          echo "ERROR: drain refused (60-minute hold cap spent, state open); deploy aborted" >&2
+        else
+          echo "ERROR: hugin busy (admitted work did not finish before timeout); deploy aborted" >&2
+        fi
+      else
+        echo "ERROR: maintenance drain failed (exit ${drain_rc}); deploy aborted" >&2
+      fi
+      if (( drain_active == 1 )); then
+        resume_cmd="$(deploy_drain_remote_command resume "$deploy_path" "$health_port")"
+        ssh -o ConnectTimeout=10 "$remote" "$resume_cmd" >/dev/null || echo "WARNING: drain resume failed; lease expiry or restart reopens admission" >&2
+      fi
+      echo -e "${RED}FAILED${NC}"
+      results+=("${RED}✗${NC} ${name}")
+      fail=$((fail + 1))
+      return
+    fi
+    if ! drain_instance="$(printf '%s' "$drain_json" | deploy_drain_parse_ready)"; then
+      echo "ERROR: drain response was not a ready snapshot; deploy aborted" >&2
+      resume_cmd="$(deploy_drain_remote_command resume "$deploy_path" "$health_port")"
+      ssh -o ConnectTimeout=10 "$remote" "$resume_cmd" >/dev/null || echo "WARNING: drain resume failed; lease expiry or restart reopens admission" >&2
+      echo -e "${RED}FAILED${NC}"
+      results+=("${RED}✗${NC} ${name}")
+      fail=$((fail + 1))
+      return
+    fi
+    echo "    Drained; instance ${drain_instance}"
+  fi
+
   if ! invalidate_remote_deploy_marker "$remote" "$deploy_path"; then
+    if (( drain_active == 1 )); then
+      resume_cmd="$(deploy_drain_remote_command resume "$deploy_path" "$health_port")"
+      ssh -o ConnectTimeout=10 "$remote" "$resume_cmd" >/dev/null || echo "WARNING: drain resume failed; lease expiry or restart reopens admission" >&2
+    fi
     echo -e "${RED}FAILED${NC}"
     results+=("${RED}✗${NC} ${name}")
     fail=$((fail + 1))
