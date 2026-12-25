@@ -37,8 +37,12 @@ echo "=========================="
 DRAIN_LIB="$REPO_ROOT/scripts/lib/deploy-drain.sh"
 run_validate() {
   local env_args=("$@")
+  # shellcheck disable=SC2016
   env "${env_args[@]}" bash -c 'source "$1" && deploy_drain_validate_config' _ "$DRAIN_LIB"
 }
+
+check_parse_ready() { printf '%s' "$1" | deploy_drain_parse_ready >/dev/null; }
+check_cap_spent() { printf '%s' "$1" | deploy_drain_is_cap_spent; }
 
 check "default config (disabled) passes" run_validate -u GRIMNIR_DEPLOY_DRAIN
 check "explicit 0 passes" run_validate GRIMNIR_DEPLOY_DRAIN=0
@@ -52,11 +56,11 @@ check_fail "leading zero timing rejected" run_validate GRIMNIR_DEPLOY_DRAIN=1 GR
 
 out="$(printf '{"ready":true,"process_instance_id":"hugin-123"}' | deploy_drain_parse_ready)"
 check "parse_ready extracts process_instance_id" test "$out" = "hugin-123"
-check_fail "parse_ready rejects ready:false" bash -c 'printf "{\"ready\":false,\"process_instance_id\":\"x\"}" | source "$1" && deploy_drain_parse_ready' _ "$REPO_ROOT/scripts/lib/deploy-drain.sh"
-check_fail "parse_ready rejects missing instance id" bash -c 'printf "{\"ready\":true}" | source "$1" && deploy_drain_parse_ready' _ "$REPO_ROOT/scripts/lib/deploy-drain.sh"
+check_fail "parse_ready rejects ready:false" check_parse_ready '{"ready":false,"process_instance_id":"x"}'
+check_fail "parse_ready rejects missing instance id" check_parse_ready '{"ready":true}'
 
-check "is_cap_spent detects state:open" bash -c 'printf "{\"state\":\"open\",\"busy\":true}" | (source "$1"; deploy_drain_is_cap_spent)' _ "$REPO_ROOT/scripts/lib/deploy-drain.sh"
-check_fail "is_cap_spent rejects state:draining" bash -c 'printf "{\"state\":\"draining\",\"busy\":true}" | (source "$1"; deploy_drain_is_cap_spent)' _ "$REPO_ROOT/scripts/lib/deploy-drain.sh"
+check "is_cap_spent detects state:open" check_cap_spent '{"state":"open","busy":true}'
+check_fail "is_cap_spent rejects state:draining" check_cap_spent '{"state":"draining","busy":true}'
 
 drain_cmd="$(deploy_drain_remote_command drain /home/example/repos/hugin 3032 120000 900000)"
 check "drain command uses loopback /admin/maintenance/drain" grep -qF "http://127.0.0.1:3032/admin/maintenance/drain" <<<"$drain_cmd"
