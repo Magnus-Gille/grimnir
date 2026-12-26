@@ -3,13 +3,14 @@
 #
 # Runs scripts/cred-status.py against the private registry and sends ONE Telegram
 # alert when something is expired, expiring, flagged or the registry is invalid.
+# Deduplicates identical alerts for CRED_ALERT_REPEAT_SECONDS (default 7 days)
+# and clears dedup state as soon as everything returns to ok.
 # Silent (exit 0) when everything is fine. The alert carries credential ids, state
 # and days only — never values (the registry holds none). Rotates nothing.
 #
 # Usage: CRED_REGISTRY=/abs/registry.json cred-expiry-notify.sh [--warn-days N] [--dry-run]
-# Exit: 0 ok or alerted, 2 usage/registry missing (missing registry is also alerted).
+# Exit: 0 ok or alerted/suppressed, 2 usage/registry missing (missing registry is also alerted).
 # The alert is printed to stdout too: notify is best-effort and cannot confirm delivery.
-# Known gap: no dedup, so a persistent problem alerts daily.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1090,SC1091
@@ -25,24 +26,59 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ "$WARN_DAYS" =~ ^[0-9]+$ ]] || { echo "--warn-days must be an integer" >&2; exit 2; }
+
+REPEAT_SECONDS="${CRED_ALERT_REPEAT_SECONDS:-604800}"
+[[ "$REPEAT_SECONDS" =~ ^[0-9]+$ ]] || { echo "CRED_ALERT_REPEAT_SECONDS must be an integer" >&2; exit 2; }
+STATE_DIR="${CRED_DEDUP_STATE_DIR:-${STATE_DIRECTORY:-${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/grimnir-cred-expiry}}"
+STATE_FILE="$STATE_DIR/last-alert.state"
+
+send_alert_dedup() {
+  local msg="$1"
+  printf '%s\n' "$msg"   # local record (journal); notify is best-effort and cannot confirm delivery
+  [[ "$DRY" == 1 ]] && return 0
+
+  local hash now prev_hash="" prev_ts=0
+  hash="$(printf '%s' "$msg" | sha256sum | awk '{print $1}')"
+  now="$(date +%s)"
+  if [[ -f "$STATE_FILE" ]]; then
+    read -r prev_hash prev_ts < "$STATE_FILE" || true
+  fi
+  if [[ -n "$prev_hash" && "$prev_hash" == "$hash" && "$prev_ts" =~ ^[0-9]+$ ]]; then
+    if (( now - prev_ts < REPEAT_SECONDS )); then
+      echo "alert suppressed (duplicate within ${REPEAT_SECONDS}s)"
+      return 0
+    fi
+  fi
+
+  notify_telegram "$msg"
+  if mkdir -p "$STATE_DIR" 2>/dev/null; then
+    if ! printf '%s %s\n' "$hash" "$now" > "$STATE_FILE.tmp" || ! mv "$STATE_FILE.tmp" "$STATE_FILE"; then
+      rm -f "$STATE_FILE.tmp"
+    fi
+  fi
+}
+
 if [[ -z "${CRED_REGISTRY:-}" || ! -f "$CRED_REGISTRY" ]]; then
   echo "CRED_REGISTRY must point at the private registry file" >&2
-  [[ "$DRY" == 1 ]] || notify_telegram "Grimnir: credential expiry check cannot find its registry (CRED_REGISTRY unset or missing). Pull grimnir-ops or fix the unit."
+  send_alert_dedup "Grimnir: credential expiry check cannot find its registry (CRED_REGISTRY unset or missing). Pull grimnir-ops or fix the unit." >&2
   exit 2
 fi
 
-out="$(python3 -I "$ROOT/scripts/cred-status.py" --registry "$CRED_REGISTRY" --warn-days "$WARN_DAYS" 2>"${TMPDIR:-/tmp}/cred-err.$$")"
+err_file="$(mktemp "${TMPDIR:-/tmp}/cred-err.XXXXXX")"
+out="$(python3 -I "$ROOT/scripts/cred-status.py" --registry "$CRED_REGISTRY" --warn-days "$WARN_DAYS" 2>"$err_file")"
 rc=$?
 # Diagnostics are index-only and value-free by design; keep them for the journal.
-[[ -s "${TMPDIR:-/tmp}/cred-err.$$" ]] && cat "${TMPDIR:-/tmp}/cred-err.$$" >&2
-rm -f "${TMPDIR:-/tmp}/cred-err.$$"
+[[ -s "$err_file" ]] && cat "$err_file" >&2
+rm -f "$err_file"
 case "$rc" in
-  0) echo "credentials ok"; exit 0 ;;
+  0)
+    [[ "$DRY" == 1 ]] || rm -f "$STATE_FILE"
+    echo "credentials ok"
+    exit 0 ;;
   1) # keep header + non-ok rows
      body="$(printf '%s\n' "$out" | awk 'NR==1 || ($2!="ok" && $2!="PLANNED")')"
      msg="Grimnir: credentials need attention (warn ${WARN_DAYS}d)"$'\n'"$body" ;;
   *) msg="Grimnir: credential registry unreadable or invalid (cred-status exit $rc). Run scripts/cred-status.py --validate-only." ;;
 esac
-printf '%s\n' "$msg"   # local record (journal); notify is best-effort and cannot confirm delivery
-[[ "$DRY" == 1 ]] || notify_telegram "$msg"
+send_alert_dedup "$msg"
 exit 0
