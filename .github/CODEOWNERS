@@ -1,0 +1,9 @@
+# Protect CI, governance, registry, and deployment orchestration boundaries.
+# Enforcement requires branch rules requiring code owner review (see GRIM-256).
+/.github/ @Magnus-Gille
+/services.json @Magnus-Gille
+/scripts/deploy.sh @Magnus-Gille
+/scripts/lib/ @Magnus-Gille
+/docs/authority.md @Magnus-Gille
+/docs/adr-009-host-os-updates-and-guarded-reboots.md @Magnus-Gille
+/Makefile @Magnus-Gille
