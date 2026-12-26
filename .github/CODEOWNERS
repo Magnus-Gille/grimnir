@@ -1,6 +1,10 @@
 # Protect CI, governance, registry, and deployment orchestration boundaries.
 # Enforcement requires branch rules requiring code owner review (see GRIM-256).
 /.github/ @Magnus-Gille
+/AGENTS.md @Magnus-Gille
+/CLAUDE.md @Magnus-Gille
+/REVIEW.md @Magnus-Gille
+/docs/index.md @Magnus-Gille
 /services.json @Magnus-Gille
 /scripts/deploy.sh @Magnus-Gille
 /scripts/lib/ @Magnus-Gille
