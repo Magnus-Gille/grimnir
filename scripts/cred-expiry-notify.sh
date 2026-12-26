@@ -3,7 +3,8 @@
 #
 # Runs scripts/cred-status.py against the private registry and sends ONE Telegram
 # alert when something is expired, expiring, flagged or the registry is invalid.
-# Deduplicates identical alerts for CRED_ALERT_REPEAT_SECONDS (default 7 days)
+# Deduplicates alerts with the same logical key (stable id+state set, ignoring
+# changing day counts) for at least CRED_ALERT_REPEAT_SECONDS (default 7 days),
 # and clears dedup state as soon as everything returns to ok.
 # Silent (exit 0) when everything is fine. The alert carries credential ids, state
 # and days only — never values (the registry holds none). Rotates nothing.
@@ -34,33 +35,40 @@ STATE_FILE="$STATE_DIR/last-alert.state"
 
 send_alert_dedup() {
   local msg="$1"
+  local dedup_key="${2:-$1}"
   printf '%s\n' "$msg"   # local record (journal); notify is best-effort and cannot confirm delivery
   [[ "$DRY" == 1 ]] && return 0
 
   local hash now prev_hash="" prev_ts=0
-  hash="$(printf '%s' "$msg" | sha256sum | awk '{print $1}')"
+  hash="$(printf '%s' "$dedup_key" | sha256sum | awk '{print $1}')"
   now="$(date +%s)"
   if [[ -f "$STATE_FILE" ]]; then
     read -r prev_hash prev_ts < "$STATE_FILE" || true
   fi
   if [[ -n "$prev_hash" && "$prev_hash" == "$hash" && "$prev_ts" =~ ^[0-9]+$ ]]; then
-    if (( now - prev_ts < REPEAT_SECONDS )); then
+    if (( now >= 10#$prev_ts && now - 10#$prev_ts < 10#$REPEAT_SECONDS )); then
       echo "alert suppressed (duplicate within ${REPEAT_SECONDS}s)"
       return 0
     fi
   fi
 
-  notify_telegram "$msg"
-  if mkdir -p "$STATE_DIR" 2>/dev/null; then
+  if ! notify_telegram "$msg"; then
+    echo "warning: notify_telegram failed; not recording dedup state" >&2
+    return 0
+  fi
+  if mkdir -p "$STATE_DIR"; then
     if ! printf '%s %s\n' "$hash" "$now" > "$STATE_FILE.tmp" || ! mv "$STATE_FILE.tmp" "$STATE_FILE"; then
       rm -f "$STATE_FILE.tmp"
+      echo "warning: failed to persist dedup state in $STATE_DIR" >&2
     fi
+  else
+    echo "warning: cannot create dedup state dir $STATE_DIR; dedup disabled" >&2
   fi
 }
 
 if [[ -z "${CRED_REGISTRY:-}" || ! -f "$CRED_REGISTRY" ]]; then
   echo "CRED_REGISTRY must point at the private registry file" >&2
-  send_alert_dedup "Grimnir: credential expiry check cannot find its registry (CRED_REGISTRY unset or missing). Pull grimnir-ops or fix the unit." >&2
+  send_alert_dedup "Grimnir: credential expiry check cannot find its registry (CRED_REGISTRY unset or missing). Pull grimnir-ops or fix the unit." "missing-registry" >&2
   exit 2
 fi
 
@@ -70,15 +78,19 @@ rc=$?
 # Diagnostics are index-only and value-free by design; keep them for the journal.
 [[ -s "$err_file" ]] && cat "$err_file" >&2
 rm -f "$err_file"
+dedup_key=""
 case "$rc" in
   0)
     [[ "$DRY" == 1 ]] || rm -f "$STATE_FILE"
     echo "credentials ok"
     exit 0 ;;
-  1) # keep header + non-ok rows
+  1) # keep header + non-ok rows; dedup key uses only sorted id+state (days change daily)
      body="$(printf '%s\n' "$out" | awk 'NR==1 || ($2!="ok" && $2!="PLANNED")')"
+     dedup_key="status:$(printf '%s\n' "$out" | awk 'NR>1 && $2!="ok" && $2!="PLANNED" {print $1, $2}' | LC_ALL=C sort)"
      msg="Grimnir: credentials need attention (warn ${WARN_DAYS}d)"$'\n'"$body" ;;
-  *) msg="Grimnir: credential registry unreadable or invalid (cred-status exit $rc). Run scripts/cred-status.py --validate-only." ;;
+  *)
+     dedup_key="invalid:$rc"
+     msg="Grimnir: credential registry unreadable or invalid (cred-status exit $rc). Run scripts/cred-status.py --validate-only." ;;
 esac
-send_alert_dedup "$msg"
+send_alert_dedup "$msg" "$dedup_key"
 exit 0
