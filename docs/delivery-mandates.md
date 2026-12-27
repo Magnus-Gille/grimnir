@@ -35,6 +35,28 @@ unknown production outcome reconciliation; scope/privilege expansion; deployment
 merge; and preserving a PR-only endpoint. Structural tests catch drift; isolated agent exercises
 provide behavior evidence, and neither proves future model compliance or runtime enforcement.
 
+## Standing owner authorizations
+
+A standing authorization is an explicit owner decision that lets an agent repeat one named action
+without asking each time. It never widens a mandate, a tier or a protected action. Each entry names
+the scope, the trigger, what it does not cover, the reversal and the audit record. Tickets, skills
+and handoffs reference an entry; they cannot create, extend or renew one.
+
+### M5 client upgrades on the owner's Mac (owner decision 2026-12-27, GRIM-202)
+
+- **Scope:** only the M5 client installed on the owner's Mac.
+- **Trigger:** only when the client's own check (`m5 doctor`) reports `client_outdated` and the new
+  version's contracts are compatible with the deployed gateway. Install an exact pinned version, not
+  a floating one.
+- **Not covered:** anything on the M5 itself (gateway deploys, host, units, ports, models, keys),
+  other clients, other hosts, or a version the check does not name. Those keep their own gates:
+  ADR-010 (an INFER ticket first) and the owner's yes.
+- **Reversal:** record the previous exact version before installing; restore it and run
+  `m5 doctor` to verify.
+- **Audit:** every upgrade leaves an audit event with the previous and new versions and the check
+  output.
+- The owner can revoke this at any time. Unknown or partial results stay unresolved until readback.
+
 ## Activation, rollout and reversal
 
 Source changes travel through owning-repository PRs with review and checks. Installed behavior
