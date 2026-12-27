@@ -40,7 +40,8 @@ the annotation, not only the filename.
 
 - `docs/delivery-mandates.md` — Ownership and migration of the owner-approved bounded delivery
   mandate: portable policy in claude-config, workflow/batches in ship-it, ticket-fleet compatibility,
-  adapter boundaries, evidence, activation and reversal; does not arm ADR-008 production coverage
+  adapter boundaries, evidence, activation and reversal, and the standing owner authorizations
+  (currently M5 client upgrades on the owner's Mac); does not arm ADR-008 production coverage
 - `docs/orchestration-playbook.md` — How one orchestration session routes owner questions across
   parallel sessions: kickoff mandates, one question queue, who acts, permission modes, and other
   harnesses. Grants no authority; sessions act within owner mandates and preserve review,
