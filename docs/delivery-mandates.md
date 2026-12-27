@@ -37,24 +37,30 @@ provide behavior evidence, and neither proves future model compliance or runtime
 
 ## Standing owner authorizations
 
-A standing authorization is an explicit owner decision that lets an agent repeat one named action
-without asking each time. It never widens a mandate, a tier or a protected action. Each entry names
-the scope, the trigger, what it does not cover, the reversal and the audit record. Tickets, skills
-and handoffs reference an entry; they cannot create, extend or renew one.
+This section only records owner decisions; it creates no authorization mechanism. The portable
+authority policy stays in `claude-config/AGENTS.md` (see `authority.md`). An entry here records an
+owner decision that serves as the explicit advance request for one named action, within the
+existing mutation tiers, so that the owner is not asked each time. It never widens a mandate, a
+tier or a protected action, and a ticket, skill or handoff cannot create, extend or renew one.
+Folding such decisions into the canonical policy is a `claude-config` change and is tracked there.
 
-### M5 client upgrades on the owner's Mac (owner decision 2026-12-27, GRIM-202)
+### M5 client upgrades on the owner's Mac (owner decision 2026-12-27, recorded in GRIM-202)
 
+- **Who:** Claude, in an owner session on the owner's Mac. Not Hugin tasks, not unattended or
+  scheduled runs, and not other agents.
 - **Scope:** only the M5 client installed on the owner's Mac.
-- **Trigger:** only when the client's own check (`m5 doctor`) reports `client_outdated` and the new
-  version's contracts are compatible with the deployed gateway. Install an exact pinned version, not
-  a floating one.
-- **Not covered:** anything on the M5 itself (gateway deploys, host, units, ports, models, keys),
-  other clients, other hosts, or a version the check does not name. Those keep their own gates:
-  ADR-010 (an INFER ticket first) and the owner's yes.
-- **Reversal:** record the previous exact version before installing; restore it and run
-  `m5 doctor` to verify.
-- **Audit:** every upgrade leaves an audit event with the previous and new versions and the check
-  output.
+- **Trigger:** only when `m5 doctor` reports `client_outdated` and names the exact version to
+  install, and compatibility with the deployed gateway is established from that output or the
+  gateway's published contract. Install that exact pinned version from the client's declared
+  source. If any of this is missing or unclear, stop and ask the owner.
+- **Not covered:** anything on the M5 itself (gateway deploys, host, units, ports, models, keys);
+  other clients or hosts; any version `m5 doctor` does not name; reading or changing client
+  credentials, profiles or configuration on the Mac. Those keep their own gates: ADR-010 (an
+  INFER ticket first) and the owner's yes.
+- **Reversal:** record the previous exact version before installing. Restoring that version is
+  covered; nothing older. Verify with `m5 doctor` after either step.
+- **Audit:** every upgrade or rollback leaves an audit event with the previous and new versions
+  and the `m5 doctor` output, as a Munin log entry tagged `m5-client` and a comment on GRIM-202.
 - The owner can revoke this at any time. Unknown or partial results stay unresolved until readback.
 
 ## Activation, rollout and reversal
