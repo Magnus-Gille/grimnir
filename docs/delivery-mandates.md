@@ -42,7 +42,7 @@ authority policy stays in `claude-config/AGENTS.md` (see `authority.md`). An ent
 owner decision that serves as the explicit advance request for one named action, within the
 existing mutation tiers, so that the owner is not asked each time. It never widens a mandate, a
 tier or a protected action, and a ticket, skill or handoff cannot create, extend or renew one.
-Folding such decisions into the canonical policy is a `claude-config` change and is tracked there.
+Folding such decisions into the canonical policy is a `claude-config` change, tracked as CCONF-74.
 
 ### M5 client upgrades on the owner's Mac (owner decision 2026-12-27, recorded in GRIM-202)
 
