@@ -10,10 +10,20 @@ script holds no host names or paths.
   rotate-credential.py execute --config CFG ID     # needs an interactive TTY and
                                                    # the owner typing the id
 
-Config (JSON, 0600 recommended):
+Config (JSON, 0600 required):
   {"credentials": {"<id>": {"preflight": [argv], "issue": [argv],
                             "install": [argv], "verify": [argv],
                             "reversal": "text", "audit_log": "/abs/path.jsonl"}}}
+
+Mode "pipe" (default) is the above. Mode "delegated" (GRIM-265) is for self-contained,
+owner-attended rotators that mint, install and commit on their own (M5 `m5 rotate-owner`):
+  {"mode": "delegated", "preflight": [argv], "rotate": [absolute argv],
+   "verify": [argv], "tty_output": "sanitized", "reversal": "text", "audit_log": "/abs"}
+The secret never reaches this process in either mode, but in delegated mode that is trusted to
+the tool instead of enforced by the pipe: `rotate` inherits the owner's terminal (it prompts), so
+its output reaches the screen and is never captured, teed or logged. The entry must therefore
+attest "tty_output": "sanitized". `rotate` has no timeout (a human ceremony must not be killed
+mid-commit). An entry carries exactly one mode's keys; no fallback between modes.
 Agents must only run `plan`.
 Exit codes: 0 ok, 1 preflight failed (nothing issued), 2 invalid input/config, 3 issue or install
 failed AFTER the issuer started (a credential may exist: reconcile, never retry blindly),
@@ -32,6 +42,9 @@ import subprocess
 import sys
 
 STEPS = ("preflight", "issue", "install", "verify")
+DELEGATED_STEPS = ("preflight", "rotate", "verify")
+MODE_KEYS = {"pipe": set(STEPS), "delegated": set(DELEGATED_STEPS) | {"tty_output"}}
+COMMON_KEYS = {"mode", "reversal", "audit_log"}
 EXIT_FAILED, EXIT_INVALID, EXIT_NOT_DELIVERED, EXIT_REFUSED, EXIT_VERIFY_FAILED = 1, 2, 3, 4, 5
 STEP_TIMEOUT = 300
 
@@ -49,18 +62,33 @@ def load(config_path, cred_id):
             entry = json.load(fh)["credentials"][cred_id]
     except (OSError, ValueError, KeyError, TypeError):
         raise SystemExit(f"invalid config or unknown credential id: {cred_id!r}")
-    for step in STEPS:
+    mode = entry.get("mode", "pipe")
+    if mode not in MODE_KEYS:
+        raise SystemExit("config: mode must be 'pipe' or 'delegated'")
+    unknown = set(entry) - MODE_KEYS[mode] - COMMON_KEYS
+    if unknown:
+        raise SystemExit(f"config: keys not allowed in mode {mode}: {sorted(unknown)}")
+    for step in steps_for(entry):
         argv = entry.get(step)
         if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
             raise SystemExit(f"config: '{step}' must be a non-empty argv list")
         if shutil.which(argv[0]) is None:
             raise SystemExit(f"config: '{step}' command not found or not executable")
+    if mode == "delegated":
+        if not os.path.isabs(entry["rotate"][0]):
+            raise SystemExit("config: delegated 'rotate' must start with an absolute executable path")
+        if entry.get("tty_output") != "sanitized":
+            raise SystemExit("config: delegated entries must attest \"tty_output\": \"sanitized\"")
     for key in ("reversal", "audit_log"):
         if not isinstance(entry.get(key), str) or not entry[key]:
             raise SystemExit(f"config: '{key}' must be a non-empty string")
     if not os.path.isabs(entry["audit_log"]):
         raise SystemExit("config: audit_log must be an absolute path")
     return entry
+
+
+def steps_for(entry):
+    return DELEGATED_STEPS if entry.get("mode", "pipe") == "delegated" else STEPS
 
 
 def audit(entry, cred_id, event, **fields):
@@ -86,9 +114,12 @@ def run_step(argv, timeout=STEP_TIMEOUT):
 def plan(entry, cred_id, out=None):
     out = out or sys.stdout
     print(f"PLAN for {cred_id} (nothing is executed; commands are not shown here):", file=out)
-    for n, step in enumerate(STEPS, 1):
+    for n, step in enumerate(steps_for(entry), 1):
         print(f"  {n}. {step} ({len(entry[step])} args)", file=out)
-    print("  secret path: issue stdout -> install stdin (single pipe)", file=out)
+    if entry.get("mode") == "delegated":
+        print("  secret path: handled entirely by the delegated tool on the owner's terminal", file=out)
+    else:
+        print("  secret path: issue stdout -> install stdin (single pipe)", file=out)
     return 0
 
 
@@ -111,6 +142,8 @@ def execute(entry, cred_id, confirm):
             pass
         return EXIT_REFUSED
     audit(entry, cred_id, "start")
+    if entry.get("mode") == "delegated":
+        return execute_delegated(entry, cred_id)
     if run_step(entry["preflight"]) != 0:
         audit(entry, cred_id, "preflight-failed")
         return EXIT_FAILED  # nothing issued yet
@@ -148,13 +181,61 @@ def execute(entry, cred_id, confirm):
     return 0
 
 
+def have_tty():
+    return sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
+
+
+def execute_delegated(entry, cred_id):
+    if run_step(entry["preflight"]) != 0:
+        audit(entry, cred_id, "preflight-failed")
+        return EXIT_FAILED  # nothing started
+    if not have_tty():
+        audit(entry, cred_id, "refused", note="no terminal at spawn time")
+        return EXIT_REFUSED
+    try:
+        audit(entry, cred_id, "rotate-started")  # before spawn: the tool may never return
+    except OSError:
+        print("refusing: audit log not writable", file=sys.stderr)
+        return EXIT_REFUSED
+    print("Handing the terminal to the rotator. Do not paste its output into tickets or agent sessions.",
+          file=sys.stderr)
+    rc = None
+    try:
+        proc = subprocess.Popen(entry["rotate"])  # inherits the owner's tty; never captured
+        while rc is None:
+            try:
+                rc = proc.wait()  # no timeout: never kill a human ceremony mid-commit
+            except KeyboardInterrupt:
+                continue  # Ctrl-C already reached the child (same process group): wait for it
+    except OSError:
+        pass
+    if rc != 0:
+        # Non-zero may be a clean abort, but without a documented distinct code treat it as unknown.
+        try:
+            audit(entry, cred_id, "outcome-unknown", rotate_rc=rc,
+                  note="a credential may have been changed; reconcile with the verify probe before retrying, never retry blindly")
+        except OSError:
+            print("WARNING: audit write failed", file=sys.stderr)
+        return EXIT_NOT_DELIVERED
+    try:
+        if run_step(entry["verify"]) != 0:
+            audit(entry, cred_id, "verify-failed")
+            return EXIT_VERIFY_FAILED
+        audit(entry, cred_id, "ok", rotate_rc=rc)
+    except OSError:
+        print("WARNING: audit write failed after a committed rotation", file=sys.stderr)
+    return 0
+
+
 def tty_confirm(cred_id, entry):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("execute needs an interactive terminal; agents must use `plan`.", file=sys.stderr)
         return False
     print(f"About to rotate {cred_id}. Full commands (no secrets by design):")
-    for step in STEPS:
+    for step in steps_for(entry):
         print(f"  {step}: {' '.join(entry[step])}")
+    if entry.get("mode") == "delegated":
+        print("  mode: delegated; the tool owns the secret and prints to this terminal (attested sanitized)")
     print(f"  reversal: {entry['reversal']}")
     try:
         return input(f"Type the credential id '{cred_id}' to execute: ") == cred_id
