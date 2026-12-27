@@ -28,6 +28,53 @@ owner typing the credential id, so routine agent runs stay on `plan` (a conventi
 event (with the reversal recipe) to the config's `audit_log`. Exit 3 means the credential was issued but
 the installer failed: reconcile state with the verify probe before issuing again, never retry blindly.
 
+### Delegated mode (GRIM-265)
+
+Some rotators mint, install and commit on their own and need the owner's terminal. They are wrapped
+with `"mode": "delegated"`: `preflight` (read-only, output discarded), `rotate` (absolute path; inherits
+the owner's terminal, no timeout, output never captured), `verify`. The entry must attest
+`"tty_output": "sanitized"`, i.e. the tool prints no secret. The orchestrator never sees the secret
+here either, but unlike pipe mode that is trusted to the tool rather than enforced. Any non-zero
+`rotate` exit is exit 3 (outcome unknown) because a clean abort cannot be told from a partial commit
+unless the tool documents a code for it. The audit logs `rotate-started` before the spawn.
+
+| Credential | Mode | Wrapped command | Notes |
+|---|---|---|---|
+| M5 gateway owner key | delegated | the owner's `m5 ... rotate-owner` (gille-inference INFER-602) | Stages, probes both transports, updates the Keychain, commits, requires 401 for the retired key. Preflight must be a form that sends no backend request. M5 host changes stay with gille-inference (ADR-010); agents run `plan` only. |
+| Heimdall producer token | pipe | `producer-token-ops.py register --replace --emit-token` (server) into `stage` + `cutover` (producer) | Fits the pipe model; `diagnose` is the verify step. |
+| Heimdall alert token | not wrapped | `alert-token-ops.py` | Two consumers rotate together; keep owner-run until it has a stdin path. |
+| Brokkr offline-disk passphrase | not wrapped | owner ceremony in `brokkr/docs/offline-rotation.md` | Passphrase from the password manager at cryptsetup's prompt; wrapping would add a gate and an "ok" audit line that proves little. Registered with `last_rotated_at` + `max_age_days` so the timer tracks it; verify is the key-recovery check. |
+
+The private config template with placeholders lives in grimnir-ops (`credentials/rotation-config.template.json`).
+
+## Cloudflare credentials (GRIM-266)
+
+`scripts/cf-token-issue.py` is the issuer for the pipe orchestrator: `rotate` writes the new secret
+only to a non-terminal stdout (into `install-secret-stdin.py`), `check` is the read-only
+preflight/verify (bootstrap token valid, target enabled, prints `expires_at`). Both read the
+owner-held **bootstrap API token** from an owner-only absolute file path (never argv or env). Where
+that file lives is recorded in the owner's private notes, not here.
+
+- **Access service token**: `POST .../access/service_tokens/{id}/rotate` with
+  `previous_client_secret_expires_at = now + grace` (default 24 h). `client_id` stays the same, so
+  only the secret field is installed; the old secret stays valid until the grace ends, and the
+  verify step runs inside it. The window is fixed at rotate time: on verify failure the recovery is
+  to restore the `.prev` file before the old secret expires. Every consumer of one token must be
+  installed within the window (fan the install out in a single `install` command).
+- **API token**: `PUT .../tokens/{id}/value`; the old value dies immediately, so preflight must
+  validate the install target first. Never roll the bootstrap token with itself.
+- **Least privilege**: a dedicated bootstrap token scoped to the account with only
+  *Access: Service Tokens Write* (service-token rotation) and, only if API-token rolls are wanted,
+  *Account API Tokens Write*. Nothing zone- or DNS-wide. Give it a short expiry and track it in the
+  registry like any other credential. A bootstrap with Account API Tokens Write can mint tokens with
+  its own rights: keep it separate from the service-token one.
+- **Expiry tracking**: register every Cloudflare token in the private registry with `expires_at`.
+  Use **both** Cloudflare's own expiring-token notification (independent of Grimnir being up) and the
+  `grimnir-cred-expiry` timer (covers everything in one alert, and notices a missed rotation).
+- Endpoints are from Cloudflare's API reference (service-token rotate with
+  `previous_client_secret_expires_at`, token value roll); re-check them against the current docs
+  before the first real rotation, which only the owner types.
+
 ## Consumer installer
 
 `scripts/install-secret-stdin.py --file ABS --format env|json --key NAME` is the install step on the

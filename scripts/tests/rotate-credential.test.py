@@ -136,5 +136,94 @@ class T(unittest.TestCase):
         self.assertEqual(self.run_main("plan")[0], rc.EXIT_INVALID)
 
 
+class Delegated(T):
+    """Delegated mode (GRIM-265): the tool owns the secret; orchestrator only gates and audits."""
+    def setUp(self):
+        super().setUp()
+        self.marker = os.path.join(self.d, "rotated")
+        rc.have_tty = lambda: True
+
+    def write(self, **over):
+        e = {
+            "mode": "delegated",
+            "preflight": [self.py, "-c", "pass"],
+            "rotate": [self.py, "-c", f"open({self.marker!r},'w').write('x')"],
+            "verify": [self.py, "-c", "pass"],
+            "tty_output": "sanitized",
+            "reversal": "forward only",
+            "audit_log": self.audit,
+        }
+        e.update(over)
+        for k in [k for k, v in e.items() if v is None]:
+            del e[k]
+        with open(self.cfg, "w") as fh:
+            json.dump({"credentials": {"c1": e}}, fh)
+        os.chmod(self.cfg, 0o600)
+
+    # pipe-mode tests inherited from T do not apply to delegated entries
+    for _n in [n for n in dir(T) if n.startswith("test_")]:
+        locals()[_n] = None
+    del _n
+
+    def test_plan_runs_nothing(self):
+        self.write()
+        code, out = self.run_main("plan")
+        self.assertEqual(code, 0); self.assertIn("rotate", out); self.assertIn("delegated", out)
+        self.assertFalse(os.path.exists(self.marker)); self.assertEqual(self.events(), [])
+
+    def test_execute_runs_rotate_and_audits_in_order(self):
+        self.write()
+        self.assertEqual(self.run_main("execute")[0], 0)
+        self.assertTrue(os.path.exists(self.marker))
+        self.assertEqual(self.events(), ["start", "rotate-started", "ok"])
+
+    def test_confirmation_required(self):
+        self.write()
+        self.assertEqual(self.run_main("execute", confirm=lambda i, e: False)[0], rc.EXIT_REFUSED)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_no_tty_at_spawn_refused(self):
+        self.write(); rc.have_tty = lambda: False
+        self.assertEqual(self.run_main("execute")[0], rc.EXIT_REFUSED)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_preflight_failure_runs_nothing(self):
+        self.write(preflight=[self.py, "-c", "import sys;sys.exit(1)"])
+        self.assertEqual(self.run_main("execute")[0], rc.EXIT_FAILED)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_rotate_failure_is_outcome_unknown(self):
+        self.write(rotate=[self.py, "-c", "import sys;sys.exit(2)"])
+        self.assertEqual(self.run_main("execute")[0], rc.EXIT_NOT_DELIVERED)
+        self.assertIn("outcome-unknown", self.events())
+
+    def test_verify_failure(self):
+        self.write(verify=[self.py, "-c", "import sys;sys.exit(1)"])
+        self.assertEqual(self.run_main("execute")[0], rc.EXIT_VERIFY_FAILED)
+
+    def test_rotate_not_killed_by_step_timeout(self):
+        self.write(); rc.STEP_TIMEOUT, old = 0.2, rc.STEP_TIMEOUT
+        self.write(rotate=[self.py, "-c", f"import time;time.sleep(0.6);open({self.marker!r},'w')"])
+        try:
+            self.assertEqual(self.run_main("execute")[0], 0)
+        finally:
+            rc.STEP_TIMEOUT = old
+        self.assertTrue(os.path.exists(self.marker))
+
+    def test_requires_sanitized_attestation_absolute_rotate_and_one_mode(self):
+        self.write(tty_output=None)
+        self.assertEqual(self.run_main("plan")[0], rc.EXIT_INVALID)
+        self.write(rotate=["python3", "-c", "pass"])
+        self.assertEqual(self.run_main("plan")[0], rc.EXIT_INVALID)
+        self.write(issue=[self.py, "-c", "pass"])
+        self.assertEqual(self.run_main("plan")[0], rc.EXIT_INVALID)
+        self.write(mode="bogus")
+        self.assertEqual(self.run_main("plan")[0], rc.EXIT_INVALID)
+
+    def test_pipe_entry_rejects_rotate(self):
+        T.write(self, rotate=[self.py, "-c", "pass"])
+        self.assertEqual(self.run_main("plan")[0], rc.EXIT_INVALID)
+
+
 if __name__ == "__main__":
     unittest.main()
