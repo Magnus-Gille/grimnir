@@ -32,6 +32,7 @@ import os
 import re
 import stat
 import sys
+from http.client import HTTPException
 import urllib.error
 import urllib.request
 
@@ -93,7 +94,7 @@ def check(args, bearer):
     get_url, _ = paths(args.kind, args.account_id, args.token_id)
     try:
         status, js = http("GET", get_url, bearer)
-    except OSError:
+    except (OSError, HTTPException):
         print("check failed: transport error", file=sys.stderr)
         return EXIT_REFUSED
     if status != 200 or not isinstance(js, dict) or js.get("success") is not True:
@@ -113,7 +114,7 @@ def rotate(args, bearer):
     if sys.stdout.isatty():
         print("refusing: stdout is a terminal; pipe into the installer", file=sys.stderr)
         return EXIT_REFUSED
-    method, body = "PUT", None
+    method, body = "PUT", {}
     if args.kind == "access-service-token":
         method = "POST"
         if args.grace_hours:
@@ -123,7 +124,7 @@ def rotate(args, bearer):
             body = {}
     try:
         status, js = http(method, url, bearer, body)
-    except OSError:
+    except (OSError, HTTPException):
         # The request may have reached Cloudflare: a new secret could exist.
         print("outcome unknown: transport error after the write request", file=sys.stderr)
         return EXIT_UNKNOWN
@@ -168,7 +169,7 @@ def main(argv=None):
         print("bootstrap file unusable (absolute path, regular, owner-only 0600, one token)", file=sys.stderr)
         return EXIT_INVALID
     if args.dry_run:
-        print(f"dry-run ok: would {args.mode} {args.kind}; nothing sent")
+        print(f"dry-run ok: would {args.mode} {args.kind}; nothing sent", file=sys.stderr)
         return 0
     return check(args, bearer) if args.mode == "check" else rotate(args, bearer)
 

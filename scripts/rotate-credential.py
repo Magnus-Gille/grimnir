@@ -182,7 +182,7 @@ def execute(entry, cred_id, confirm):
 
 
 def have_tty():
-    return sys.stdin.isatty() and sys.stdout.isatty()
+    return sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
 
 
 def execute_delegated(entry, cred_id):
@@ -192,7 +192,11 @@ def execute_delegated(entry, cred_id):
     if not have_tty():
         audit(entry, cred_id, "refused", note="no terminal at spawn time")
         return EXIT_REFUSED
-    audit(entry, cred_id, "rotate-started")  # before spawn: the tool may never return
+    try:
+        audit(entry, cred_id, "rotate-started")  # before spawn: the tool may never return
+    except OSError:
+        print("refusing: audit log not writable", file=sys.stderr)
+        return EXIT_REFUSED
     print("Handing the terminal to the rotator. Do not paste its output into tickets or agent sessions.",
           file=sys.stderr)
     rc = None
@@ -213,10 +217,13 @@ def execute_delegated(entry, cred_id):
         except OSError:
             print("WARNING: audit write failed", file=sys.stderr)
         return EXIT_NOT_DELIVERED
-    if run_step(entry["verify"]) != 0:
-        audit(entry, cred_id, "verify-failed")
-        return EXIT_VERIFY_FAILED
-    audit(entry, cred_id, "ok", rotate_rc=rc)
+    try:
+        if run_step(entry["verify"]) != 0:
+            audit(entry, cred_id, "verify-failed")
+            return EXIT_VERIFY_FAILED
+        audit(entry, cred_id, "ok", rotate_rc=rc)
+    except OSError:
+        print("WARNING: audit write failed after a committed rotation", file=sys.stderr)
     return 0
 
 

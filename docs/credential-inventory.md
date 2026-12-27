@@ -41,7 +41,7 @@ unless the tool documents a code for it. The audit logs `rotate-started` before 
 | Credential | Mode | Wrapped command | Notes |
 |---|---|---|---|
 | M5 gateway owner key | delegated | the owner's `m5 ... rotate-owner` (gille-inference INFER-602) | Stages, probes both transports, updates the Keychain, commits, requires 401 for the retired key. Preflight must be a form that sends no backend request. M5 host changes stay with gille-inference (ADR-010); agents run `plan` only. |
-| Heimdall producer token | pipe | `producer-token-ops.py register --replace --emit-token` (server) into `stage` + `cutover` (producer) | Fits the pipe model; `diagnose` is the verify step. |
+| Heimdall producer token | pipe | `producer-token-ops.py register --replace --emit-token` (server) into `stage` + `cutover` (producer) | Fits the pipe model; `diagnose` on each side is the preflight; the verify step is a producer push probe. |
 | Heimdall alert token | not wrapped | `alert-token-ops.py` | Two consumers rotate together; keep owner-run until it has a stdin path. |
 | Brokkr offline-disk passphrase | not wrapped | owner ceremony in `brokkr/docs/offline-rotation.md` | Passphrase from the password manager at cryptsetup's prompt; wrapping would add a gate and an "ok" audit line that proves little. Registered with `last_rotated_at` + `max_age_days` so the timer tracks it; verify is the key-recovery check. |
 
@@ -51,7 +51,7 @@ The private config template with placeholders lives in grimnir-ops (`credentials
 
 `scripts/cf-token-issue.py` is the issuer for the pipe orchestrator: `rotate` writes the new secret
 only to a non-terminal stdout (into `install-secret-stdin.py`), `check` is the read-only
-preflight/verify (bootstrap token valid, target enabled, prints `expires_at`). Both read the
+preflight (it cannot test the installed secret: verify needs a probe that sends the consumer's real Cloudflare Access headers; `munin-auth-probe.py` sends a Bearer header and does not fit) (bootstrap token valid, target reachable (and enabled, for service tokens), prints `expires_at`). Both read the
 owner-held **bootstrap API token** from an owner-only absolute file path (never argv or env). Where
 that file lives is recorded in the owner's private notes, not here.
 
