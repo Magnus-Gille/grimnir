@@ -14,5 +14,13 @@
     "manifests": {
       "820762786026740c76f36085b0efc47a31fe5020": "name: setup-node\nruns:\n  using: node24\n  main: dist/index.js\n"
     }
+  },
+  "actions/upload-artifact": {
+    "tags": {
+      "v7.0.2": "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+    },
+    "manifests": {
+      "cf430e030ddbb5b0abf93d22962f4752f3646cd9": "name: upload-artifact\nruns:\n  using: node24\n  main: dist/upload/index.js\n"
+    }
   }
 }
