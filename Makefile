@@ -205,6 +205,7 @@ test-code-health: ## Validate the advisory code-health and agent evidence contra
 	@node tests/scripts/test-code-health-policy.mjs
 	@node tests/scripts/validate-code-health-objective.mjs
 	@node tests/scripts/validate-code-health-agent.mjs
+	@node tests/scripts/test-code-health-producer.mjs
 
 test-operational-registry: ## Keep public identities separate from private operational mappings (GRIM-216)
 	@node --test scripts/tests/operational-registry.test.js scripts/tests/operational-public-registry.test.js
