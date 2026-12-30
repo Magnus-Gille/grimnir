@@ -128,7 +128,34 @@ export function containerNameFor(repoName, profileName) {
   return `grimnir-sbx-${repoName}-${profileName}`.replace(/[^a-z0-9-]/gi, '-').toLowerCase();
 }
 
-export function resolveAllowedEgressHosts(profile, env = process.env) {
+export function resolveM5GatewayUrl(env = process.env, homeDir = os.homedir()) {
+  const fromEnv = (env.GRIMNIR_M5_GATEWAY_URL || env.M5_GATEWAY_URL || '').trim();
+  if (fromEnv) return fromEnv.replace(/\/+$/, '');
+  const cfgPath = path.join(homeDir, '.config', 'm5', 'config.json');
+  if (!fs.existsSync(cfgPath)) return '';
+  try {
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const raw = cfg?.profiles?.antigravity?.publicGatewayUrl
+      || cfg?.profiles?.claude?.publicGatewayUrl
+      || cfg?.profiles?.codex?.publicGatewayUrl
+      || '';
+    return String(raw).trim().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function hostPortFromUrl(rawUrl) {
+  if (!rawUrl) return '';
+  try {
+    const u = new URL(rawUrl);
+    return `${u.hostname}:${u.port || (u.protocol === 'https:' ? 443 : 80)}`;
+  } catch {
+    return '';
+  }
+}
+
+export function resolveAllowedEgressHosts(profile, env = process.env, homeDir = os.homedir()) {
   if (profile.network === 'none') return [];
   if (profile.network === 'internet') return ['*'];
 
@@ -137,7 +164,8 @@ export function resolveAllowedEgressHosts(profile, env = process.env) {
     hosts.push(...DEV_ALLOWLIST_HOSTS);
   }
   if (profile.m5 === 'inference' || profile.m5 === 'compute') {
-    const m5Host = (env.GRIMNIR_M5_INFERENCE_ENDPOINT || '').trim();
+    const m5Host = (env.GRIMNIR_M5_INFERENCE_ENDPOINT || '').trim()
+      || hostPortFromUrl(resolveM5GatewayUrl(env, homeDir));
     if (m5Host) hosts.push(m5Host);
   }
   if (profile.grimnir_services.includes('tix')) {
@@ -145,7 +173,7 @@ export function resolveAllowedEgressHosts(profile, env = process.env) {
     if (tixHost) hosts.push(tixHost);
   }
   if (profile.grimnir_services.includes('munin-memory')) {
-    const muninHost = (env.GRIMNIR_MUNIN_ENDPOINT || '').trim();
+    const muninHost = (env.GRIMNIR_MUNIN_ENDPOINT || 'munin-memory.gille.ai:443').trim();
     if (muninHost) hosts.push(muninHost);
   }
   if (profile.grimnir_services.includes('heimdall-read')) {
@@ -213,7 +241,10 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
   const networkMode = profile.network === 'none'
     ? 'none'
     : (profile.network === 'internet' ? 'bridge' : ISOLATED_NETWORK);
-  const allowedHosts = resolveAllowedEgressHosts(profile, options.env);
+  const allowedHosts = resolveAllowedEgressHosts(profile, options.env, homeDir);
+  const m5GatewayUrl = (profile.m5 === 'inference' || profile.m5 === 'compute')
+    ? resolveM5GatewayUrl(options.env, homeDir)
+    : '';
   const proxyPort = 18000 + (port - SSH_PORT_BASE);
 
   const sshConfigBlock = [
@@ -250,6 +281,7 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
       keychain: profile.secrets.keychain,
       injectEnv: [...profile.secrets.inject_env],
     },
+    m5GatewayUrl,
   };
 }
 
@@ -365,11 +397,17 @@ function runUp(plan) {
     args.push('-e', `HTTP_PROXY=${proxyUrl}`, '-e', `HTTPS_PROXY=${proxyUrl}`, '-e', 'NO_PROXY=localhost,127.0.0.1');
     sshEnvLines.push(`HTTP_PROXY=${proxyUrl}`, `HTTPS_PROXY=${proxyUrl}`, 'NO_PROXY=localhost,127.0.0.1');
   }
+  if (plan.m5GatewayUrl) {
+    args.push('-e', `M5_GATEWAY_URL=${plan.m5GatewayUrl}`);
+    sshEnvLines.push(`M5_GATEWAY_URL=${plan.m5GatewayUrl}`);
+  }
 
+  let hasMuninToken = false;
   for (const envName of plan.secrets.injectEnv) {
     const val = readAgentKeychainSecret(envName);
     if (val) {
       sshEnvLines.push(`${envName}=${val}`);
+      if (envName === 'MUNIN_TOKEN') hasMuninToken = true;
     }
   }
 
@@ -391,6 +429,67 @@ function runUp(plan) {
       `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment`],
     { input: `${sshEnvLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
   );
+
+  // Configure git user.name / user.email from host global config (GRIM-275)
+  const gitName = spawnSync('git', ['config', '--global', '--get', 'user.name'], { encoding: 'utf8' }).stdout?.trim() || '';
+  const gitEmail = spawnSync('git', ['config', '--global', '--get', 'user.email'], { encoding: 'utf8' }).stdout?.trim() || '';
+  if (gitName || gitEmail) {
+    const gitLines = ['[user]'];
+    if (gitName) gitLines.push(`\tname = ${gitName}`);
+    if (gitEmail) gitLines.push(`\temail = ${gitEmail}`);
+    execFileSync(
+      'limactl',
+      ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
+        'cat > /home/agent/.gitconfig && chown agent:agent /home/agent/.gitconfig && chmod 644 /home/agent/.gitconfig'],
+      { input: `${gitLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
+    );
+  }
+
+  // Install tix CLI from host when grimnir_services includes tix (GRIM-271)
+  if (plan.profile.grimnir_services.includes('tix')) {
+    const tixBin = path.join(os.homedir(), '.local', 'bin', 'tix');
+    if (fs.existsSync(tixBin)) {
+      const tixReal = fs.realpathSync(tixBin);
+      const tixLib = path.join(path.dirname(tixReal), 'tix-lib.js');
+      execFileSync(
+        'limactl',
+        ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc', 'cat > /usr/local/bin/tix && chmod 755 /usr/local/bin/tix'],
+        { input: fs.readFileSync(tixReal), stdio: ['pipe', 'inherit', 'inherit'] },
+      );
+      if (fs.existsSync(tixLib)) {
+        execFileSync(
+          'limactl',
+          ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc', 'cat > /usr/local/bin/tix-lib.js && chmod 644 /usr/local/bin/tix-lib.js'],
+          { input: fs.readFileSync(tixLib), stdio: ['pipe', 'inherit', 'inherit'] },
+        );
+      }
+    }
+  }
+
+  // Install m5 CLI from host when m5 capability is enabled (GRIM-273)
+  if (plan.profile.m5 === 'inference' || plan.profile.m5 === 'compute') {
+    const m5Which = spawnSync('which', ['m5'], { encoding: 'utf8' }).stdout?.trim() || '';
+    if (m5Which && fs.existsSync(m5Which)) {
+      const m5Dir = path.dirname(fs.realpathSync(m5Which));
+      const tarBuf = execFileSync('tar', ['-cf', '-', '-C', m5Dir, '.']);
+      execFileSync(
+        'limactl',
+        ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
+          'mkdir -p /usr/local/lib/m5 && tar -xf - -C /usr/local/lib/m5 && ln -sf /usr/local/lib/m5/m5.mjs /usr/local/bin/m5 && chmod 755 /usr/local/lib/m5/m5.mjs'],
+        { input: tarBuf, stdio: ['pipe', 'inherit', 'inherit'] },
+      );
+    }
+  }
+
+  // Write Antigravity + Gemini MCP config for munin-memory from container's ~/.ssh/environment (GRIM-271)
+  if (plan.profile.grimnir_services.includes('munin-memory') && hasMuninToken) {
+    execFileSync(
+      'limactl',
+      ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-u', 'agent', plan.containerName, 'node', '-e',
+        'const fs=require("fs"),path=require("path"),os=require("os"); const envTxt=fs.readFileSync("/home/agent/.ssh/environment","utf8"); const m=envTxt.match(/^MUNIN_TOKEN=(.+)$/m); if(!m) process.exit(0); const cfg={mcpServers:{"munin-memory":{serverUrl:"https://munin-memory.gille.ai/mcp",headers:{Authorization:"Bearer "+m[1].trim()}}}}; for(const rel of [".gemini/antigravity/mcp_config.json",".gemini/settings.json"]){const f=path.join(os.homedir(),rel); fs.mkdirSync(path.dirname(f),{recursive:true,mode:0o700}); fs.writeFileSync(f,JSON.stringify(cfg,null,2)+"\\n",{mode:0o600});}'],
+      { stdio: 'inherit' },
+    );
+  }
 
   console.log(`Sandbox ready: ssh ${plan.ssh.alias} (127.0.0.1:${plan.ssh.port})`);
   console.log(`Antigravity / IDE: select SSH Host -> ${plan.ssh.alias}`);

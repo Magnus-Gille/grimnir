@@ -16,7 +16,7 @@
       },
       "m5": "inference",
       "network": "dev-allowlist",
-      "egress_mode": "audit",
+      "egress_mode": "enforce",
       "secrets": {
         "keychain": "agent.keychain-db",
         "inject_env": [
