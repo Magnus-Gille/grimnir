@@ -306,10 +306,42 @@ function runUp(plan) {
   }
 
   // Ensure isolated container network exists inside Lima
+  let proxyUrl = null;
+  const sidecarName = plan.containerName.replace('grimnir-sbx-', 'grimnir-egress-');
   if (plan.network.containerNetwork === ISOLATED_NETWORK) {
     spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'network', 'create', '--internal', ISOLATED_NETWORK], {
       stdio: 'pipe',
     });
+    spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'rm', '-f', sidecarName], { stdio: 'pipe' });
+    const allowArg = plan.network.allowedHosts.join(',');
+    execFileSync(
+      'limactl',
+      ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'run', '-d',
+        '--name', sidecarName,
+        '--network', 'bridge',
+        '--network', ISOLATED_NETWORK,
+        '-v', '/mnt/grimnir-repos/grimnir/scripts/sandbox/egress-proxy.mjs:/egress-proxy.mjs:ro',
+        plan.image,
+        'node', '/egress-proxy.mjs',
+        '--host', '0.0.0.0',
+        '--port', String(plan.network.proxyPort),
+        '--mode', plan.network.egressMode,
+        '--profile', `${plan.repository.name}:${plan.profileName}`,
+        ...(allowArg ? ['--allow', allowArg] : []),
+      ],
+      { stdio: 'inherit' },
+    );
+    const inspectOut = execFileSync(
+      'limactl',
+      ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'inspect', sidecarName],
+      { encoding: 'utf8' },
+    );
+    const inspected = JSON.parse(inspectOut);
+    const proxyIp = inspected?.[0]?.NetworkSettings?.Networks?.[ISOLATED_NETWORK]?.IPAddress;
+    if (!proxyIp) {
+      throw new Error(`Failed to resolve ${ISOLATED_NETWORK} IP for egress sidecar ${sidecarName}`);
+    }
+    proxyUrl = `http://${proxyIp}:${plan.network.proxyPort}`;
   }
 
   // Remove any prior container with the same name for idempotent startup
@@ -329,8 +361,7 @@ function runUp(plan) {
   ];
 
   const sshEnvLines = ['NODE_USE_ENV_PROXY=1'];
-  if (plan.network.tier === 'dev-allowlist' || plan.network.tier === 'tailnet-only') {
-    const proxyUrl = `http://host.lima.internal:${plan.network.proxyPort}`;
+  if (proxyUrl) {
     args.push('-e', `HTTP_PROXY=${proxyUrl}`, '-e', `HTTPS_PROXY=${proxyUrl}`, '-e', 'NO_PROXY=localhost,127.0.0.1');
     sshEnvLines.push(`HTTP_PROXY=${proxyUrl}`, `HTTPS_PROXY=${proxyUrl}`, 'NO_PROXY=localhost,127.0.0.1');
   }
@@ -438,12 +469,13 @@ function main() {
   }
 
   if (cmd === 'down') {
+    const sidecarName = plan.containerName.replace('grimnir-sbx-', 'grimnir-egress-');
     if (flags.dryRun) {
-      console.log(`Would stop container ${plan.containerName} in ${LIMA_INSTANCE}`);
+      console.log(`Would stop containers ${plan.containerName} and ${sidecarName} in ${LIMA_INSTANCE}`);
       return;
     }
     ensureLimaAvailable();
-    spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'rm', '-f', plan.containerName], { stdio: 'inherit' });
+    spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'rm', '-f', plan.containerName, sidecarName], { stdio: 'inherit' });
     return;
   }
 
