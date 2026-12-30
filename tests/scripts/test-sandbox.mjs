@@ -60,6 +60,7 @@ for (const repo of ['gille-inference', '_template']) {
   });
   assert.equal(plan.ssh.alias, 'sandbox-gille-inference');
   assert.equal(plan.stateVolume, 'grimnir-sbx-gille-inference-code-gemini');
+  assert.equal(plan.nodeModulesVolume, 'grimnir-sbx-gille-inference-code-node-modules');
   assert.equal(plan.ssh.host, '127.0.0.1');
   assert.ok(plan.ssh.port >= 22200 && plan.ssh.port < 22300);
   assert.equal(plan.secrets.keychain, 'agent.keychain-db');
