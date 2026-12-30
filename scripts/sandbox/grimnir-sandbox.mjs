@@ -267,6 +267,7 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
     profile,
     limaInstance: LIMA_INSTANCE,
     containerName,
+    stateVolume: `${containerName}-gemini`,
     image: BASE_IMAGE,
     ssh: { alias, host: '127.0.0.1', port, keyPath, sshConfigPath, sshConfigBlock },
     mounts,
@@ -381,6 +382,15 @@ function runUp(plan) {
     stdio: 'pipe',
   });
 
+  // Clear stale host key for this loopback port so image rebuilds never trigger SSH warnings
+  const knownHostsPath = path.join(os.homedir(), '.config', 'grimnir-sandbox', 'known_hosts');
+  if (fs.existsSync(knownHostsPath)) {
+    spawnSync('ssh-keygen', ['-R', `[127.0.0.1]:${plan.ssh.port}`, '-f', knownHostsPath], { stdio: 'pipe' });
+  }
+
+  // Ensure persistent per-sandbox volume for /home/agent/.gemini (conversations + Antigravity login)
+  spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', plan.stateVolume], { stdio: 'pipe' });
+
   // Build nerdctl run command (nerdctl forbids -d with --rm)
   const pubKey = fs.readFileSync(`${plan.ssh.keyPath}.pub`, 'utf8').trim();
   const args = [
@@ -389,6 +399,7 @@ function runUp(plan) {
     '--name', plan.containerName,
     '--network', plan.network.containerNetwork,
     '-p', `127.0.0.1:${plan.ssh.port}:22`,
+    '-v', `${plan.stateVolume}:/home/agent/.gemini`,
     '-e', 'NODE_USE_ENV_PROXY=1',
   ];
 
@@ -426,7 +437,7 @@ function runUp(plan) {
   execFileSync(
     'limactl',
     ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
-      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment`],
+      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown -R agent:agent /home/agent/.gemini`],
     { input: `${sshEnvLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
   );
 

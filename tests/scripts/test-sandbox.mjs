@@ -59,6 +59,7 @@ for (const repo of ['gille-inference', '_template']) {
     env: { GRIMNIR_M5_GATEWAY_URL: 'https://inference.gille.ai' },
   });
   assert.equal(plan.ssh.alias, 'sandbox-gille-inference');
+  assert.equal(plan.stateVolume, 'grimnir-sbx-gille-inference-code-gemini');
   assert.equal(plan.ssh.host, '127.0.0.1');
   assert.ok(plan.ssh.port >= 22200 && plan.ssh.port < 22300);
   assert.equal(plan.secrets.keychain, 'agent.keychain-db');
