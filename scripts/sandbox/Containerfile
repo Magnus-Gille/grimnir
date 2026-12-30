@@ -1,0 +1,49 @@
+# Grimnir Safe Turbo Sandbox base image (100% OSS, ARM64/AMD64)
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    gnupg \
+    jq \
+    openssh-server \
+    python3 \
+    python3-pip \
+    python3-venv \
+    ripgrep \
+    sudo \
+    && mkdir -p /etc/apt/keyrings /run/sshd \
+    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+       | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+       > /etc/apt/sources.list.d/nodesource.list \
+    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+       -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+       > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update && apt-get install -y --no-install-recommends nodejs gh \
+    && rm -rf /var/lib/apt/lists/*
+
+# Non-root sandbox user
+RUN useradd -m -s /bin/bash agent \
+    && mkdir -p /home/agent/.ssh /workspace \
+    && chmod 700 /home/agent/.ssh \
+    && chown -R agent:agent /home/agent /workspace
+
+# Lock down sshd: key-only auth, no password, no root login, no agent forwarding
+RUN printf '%s\n' \
+    'PermitRootLogin no' \
+    'PasswordAuthentication no' \
+    'KbdInteractiveAuthentication no' \
+    'PubkeyAuthentication yes' \
+    'AllowAgentForwarding no' \
+    'AllowUsers agent' \
+    'AuthorizedKeysFile .ssh/authorized_keys' \
+    > /etc/ssh/sshd_config.d/99-grimnir-sandbox.conf
+
+WORKDIR /workspace
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

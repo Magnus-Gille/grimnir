@@ -1,0 +1,41 @@
+# Grimnir Safe Turbo Sandbox — Shared 100% OSS Lima VM host (ADR-010, GRIM-270)
+#
+# Security invariant:
+#   - NEVER mounts ~, ~/Library/Keychains, ~/.ssh, ~/.gnupg, or ~/Documents.
+#   - Only mounts ~/repos (read-write) so per-project containers can bind-mount
+#     exclusively their own repository directory (/workspace).
+#   - Runs containerd + nerdctl so multiple project sandboxes share one VM
+#     with low RAM overhead and <1s container startup.
+
+vmType: "vz"
+rosetta:
+  enabled: false
+cpus: 4
+memory: "4GiB"
+disk: "40GiB"
+
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: "aarch64"
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img"
+    arch: "x86_64"
+
+mountType: "virtiofs"
+mounts:
+  - location: "~/repos"
+    mountPoint: "/mnt/grimnir-repos"
+    writable: true
+
+containerd:
+  system: false
+  user: true
+
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+
+portForwards:
+  - guestIP: "127.0.0.1"
+    guestPortRange: [22200, 22299]
+    hostIP: "127.0.0.1"
+    hostPortRange: [22200, 22299]

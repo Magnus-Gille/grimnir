@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "repository": {
+    "owner": "Magnus-Gille",
+    "name": "example-repo"
+  },
+  "default_profile": "code",
+  "profiles": {
+    "code": {
+      "description": "Default Turbo-safe coding profile template: repo+worktrees RW, dev-allowlist egress, repo-scoped GitHub PAT, zero SSH and zero login.keychain-db.",
+      "turbo_allowed": true,
+      "filesystem": {
+        "repo_rw": true,
+        "worktrees_rw": true,
+        "extra_ro_mounts": []
+      },
+      "m5": "none",
+      "network": "dev-allowlist",
+      "egress_mode": "enforce",
+      "secrets": {
+        "keychain": "agent.keychain-db",
+        "inject_env": [
+          "GH_TOKEN",
+          "TIX_TOKEN",
+          "MUNIN_TOKEN"
+        ]
+      },
+      "git_github": {
+        "mode": "repo-scoped-pat",
+        "token_env": "GH_TOKEN"
+      },
+      "grimnir_services": [
+        "tix",
+        "munin-memory"
+      ],
+      "remote_hosts": []
+    }
+  }
+}
