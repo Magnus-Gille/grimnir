@@ -268,6 +268,7 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
     limaInstance: LIMA_INSTANCE,
     containerName,
     stateVolume: `${containerName}-gemini`,
+    nodeModulesVolume: `${containerName}-node-modules`,
     image: BASE_IMAGE,
     ssh: { alias, host: '127.0.0.1', port, keyPath, sshConfigPath, sshConfigBlock },
     mounts,
@@ -388,8 +389,11 @@ function runUp(plan) {
     spawnSync('ssh-keygen', ['-R', `[127.0.0.1]:${plan.ssh.port}`, '-f', knownHostsPath], { stdio: 'pipe' });
   }
 
-  // Ensure persistent per-sandbox volume for /home/agent/.gemini (conversations + Antigravity login)
+  // Ensure persistent per-sandbox volumes (isolated inside Lima):
+  //   - /home/agent/.gemini: preserves Antigravity conversations & login across restarts
+  //   - /workspace/node_modules: isolates Linux ARM64 ELF native addons from macOS Mach-O binaries (GRIM-276)
   spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', plan.stateVolume], { stdio: 'pipe' });
+  spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', plan.nodeModulesVolume], { stdio: 'pipe' });
 
   // Build nerdctl run command (nerdctl forbids -d with --rm)
   const pubKey = fs.readFileSync(`${plan.ssh.keyPath}.pub`, 'utf8').trim();
@@ -401,24 +405,27 @@ function runUp(plan) {
     '-p', `127.0.0.1:${plan.ssh.port}:22`,
     '-v', `${plan.stateVolume}:/home/agent/.gemini`,
     '-e', 'NODE_USE_ENV_PROXY=1',
+    '-e', 'GIT_TERMINAL_PROMPT=0',
   ];
 
-  const sshEnvLines = ['NODE_USE_ENV_PROXY=1'];
+  const sshEnvLines = ['NODE_USE_ENV_PROXY=1', 'GIT_TERMINAL_PROMPT=0'];
   if (proxyUrl) {
     args.push('-e', `HTTP_PROXY=${proxyUrl}`, '-e', `HTTPS_PROXY=${proxyUrl}`, '-e', 'NO_PROXY=localhost,127.0.0.1');
     sshEnvLines.push(`HTTP_PROXY=${proxyUrl}`, `HTTPS_PROXY=${proxyUrl}`, 'NO_PROXY=localhost,127.0.0.1');
   }
   if (plan.m5GatewayUrl) {
-    args.push('-e', `M5_GATEWAY_URL=${plan.m5GatewayUrl}`);
-    sshEnvLines.push(`M5_GATEWAY_URL=${plan.m5GatewayUrl}`);
+    args.push('-e', `M5_GATEWAY_URL=${plan.m5GatewayUrl}`, '-e', 'M5_PROFILE=antigravity');
+    sshEnvLines.push(`M5_GATEWAY_URL=${plan.m5GatewayUrl}`, 'M5_PROFILE=antigravity');
   }
 
   let hasMuninToken = false;
+  let hasM5Key = false;
   for (const envName of plan.secrets.injectEnv) {
     const val = readAgentKeychainSecret(envName);
     if (val) {
       sshEnvLines.push(`${envName}=${val}`);
       if (envName === 'MUNIN_TOKEN') hasMuninToken = true;
+      if (envName === 'M5_API_KEY') hasM5Key = true;
     }
   }
 
@@ -429,6 +436,8 @@ function runUp(plan) {
     }
     args.push('-v', `${m.source}:${m.target}:${m.readonly ? 'ro' : 'rw'}`);
   }
+  // Overlay Linux-only node_modules volume on top of /workspace/node_modules (GRIM-276)
+  args.push('-v', `${plan.nodeModulesVolume}:/workspace/node_modules`);
 
   args.push(plan.image);
   execFileSync('limactl', args, { stdio: 'inherit' });
@@ -437,24 +446,33 @@ function runUp(plan) {
   execFileSync(
     'limactl',
     ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
-      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown -R agent:agent /home/agent/.gemini`],
+      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown -R agent:agent /home/agent/.gemini && chown agent:agent /workspace/node_modules`],
     { input: `${sshEnvLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
   );
 
-  // Configure git user.name / user.email from host global config (GRIM-275)
+  // Configure git user.name, user.email, and gh HTTPS credential helper (GRIM-275, GRIM-277)
   const gitName = spawnSync('git', ['config', '--global', '--get', 'user.name'], { encoding: 'utf8' }).stdout?.trim() || '';
   const gitEmail = spawnSync('git', ['config', '--global', '--get', 'user.email'], { encoding: 'utf8' }).stdout?.trim() || '';
+  const gitLines = [];
   if (gitName || gitEmail) {
-    const gitLines = ['[user]'];
+    gitLines.push('[user]');
     if (gitName) gitLines.push(`\tname = ${gitName}`);
     if (gitEmail) gitLines.push(`\temail = ${gitEmail}`);
-    execFileSync(
-      'limactl',
-      ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
-        'cat > /home/agent/.gitconfig && chown agent:agent /home/agent/.gitconfig && chmod 644 /home/agent/.gitconfig'],
-      { input: `${gitLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
-    );
   }
+  gitLines.push(
+    '[credential "https://github.com"]',
+    '\thelper =',
+    '\thelper = !/usr/bin/gh auth git-credential',
+    '[credential "https://gist.github.com"]',
+    '\thelper =',
+    '\thelper = !/usr/bin/gh auth git-credential',
+  );
+  execFileSync(
+    'limactl',
+    ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
+      'cat > /home/agent/.gitconfig && chown agent:agent /home/agent/.gitconfig && chmod 644 /home/agent/.gitconfig'],
+    { input: `${gitLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
+  );
 
   // Install tix CLI from host when grimnir_services includes tix (GRIM-271)
   if (plan.profile.grimnir_services.includes('tix')) {
@@ -477,7 +495,7 @@ function runUp(plan) {
     }
   }
 
-  // Install m5 CLI from host when m5 capability is enabled (GRIM-273)
+  // Install m5 CLI from host + provision Linux protected-profile config & vibe config (GRIM-273, GRIM-278, GRIM-279)
   if (plan.profile.m5 === 'inference' || plan.profile.m5 === 'compute') {
     const m5Which = spawnSync('which', ['m5'], { encoding: 'utf8' }).stdout?.trim() || '';
     if (m5Which && fs.existsSync(m5Which)) {
@@ -488,6 +506,61 @@ function runUp(plan) {
         ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
           'mkdir -p /usr/local/lib/m5 && tar -xf - -C /usr/local/lib/m5 && ln -sf /usr/local/lib/m5/m5.mjs /usr/local/bin/m5 && chmod 755 /usr/local/lib/m5/m5.mjs'],
         { input: tarBuf, stdio: ['pipe', 'inherit', 'inherit'] },
+      );
+    }
+
+    // Provision ~/.config/m5/config.json + 0700 credentials/0600 key file (GRIM-278)
+    if (plan.m5GatewayUrl && hasM5Key) {
+      const m5ConfigJson = JSON.stringify({
+        version: 1,
+        profiles: { antigravity: { publicGatewayUrl: plan.m5GatewayUrl } },
+      }, null, 2);
+      execFileSync(
+        'limactl',
+        ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-u', 'agent', '-i', plan.containerName, 'node', '-e',
+          'const fs=require("fs"),path=require("path"),os=require("os"); const cfgText=fs.readFileSync(0,"utf8"); const envTxt=fs.readFileSync("/home/agent/.ssh/environment","utf8"); const m=envTxt.match(/^M5_API_KEY=(.+)$/m); if(!m) process.exit(0); const base=path.join(os.homedir(),".config","m5"); const creds=path.join(base,"credentials"); fs.mkdirSync(path.join(os.homedir(),".config"),{recursive:true,mode:0o700}); fs.mkdirSync(base,{recursive:true,mode:0o700}); fs.mkdirSync(creds,{recursive:true,mode:0o700}); fs.chmodSync(base,0o700); fs.chmodSync(creds,0o700); fs.writeFileSync(path.join(base,"config.json"),cfgText+"\\n",{mode:0o600}); fs.writeFileSync(path.join(creds,"gateway-agent-antigravity"),m[1].trim()+"\\n",{mode:0o600});'],
+        { input: m5ConfigJson, stdio: ['pipe', 'inherit', 'inherit'] },
+      );
+    }
+
+    // Provision ~/.vibe/config.toml routed to M5_GATEWAY_URL/v1 (GRIM-279)
+    if (plan.m5GatewayUrl) {
+      const hostVibe = path.join(os.homedir(), '.vibe', 'config.toml');
+      const apiBase = `${plan.m5GatewayUrl}/v1`;
+      let vibeToml;
+      if (fs.existsSync(hostVibe)) {
+        vibeToml = fs.readFileSync(hostVibe, 'utf8').replace(/^api_base\s*=\s*"[^"]*"/gm, `api_base = "${apiBase}"`);
+      } else {
+        vibeToml = [
+          'active_model = "muse-glimmer-1.5-30b-thinkingless"',
+          '',
+          '[[providers]]',
+          'name = "m5_gateway"',
+          `api_base = "${apiBase}"`,
+          'api_key_env_var = "M5_API_KEY"',
+          'api_style = "openai"',
+          'backend = "generic"',
+          'tool_result_images = false',
+          '',
+          '[providers.extra_headers]',
+          '"X-Content-Capture" = "none"',
+          '"X-M5-Client" = "mistral-vibe"',
+          '',
+          '[[models]]',
+          'name = "muse-glimmer-1.5-30b-thinkingless"',
+          'provider = "m5_gateway"',
+          'alias = "muse-glimmer-1.5-30b-thinkingless"',
+          'temperature = 0.2',
+          'input_price = 0.0',
+          'output_price = 0.0',
+          '',
+        ].join('\n');
+      }
+      execFileSync(
+        'limactl',
+        ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-u', 'agent', '-i', plan.containerName, 'sh', '-lc',
+          'mkdir -p /home/agent/.vibe && cat > /home/agent/.vibe/config.toml && chmod 644 /home/agent/.vibe/config.toml'],
+        { input: vibeToml, stdio: ['pipe', 'inherit', 'inherit'] },
       );
     }
   }
