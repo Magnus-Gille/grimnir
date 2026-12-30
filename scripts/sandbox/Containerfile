@@ -25,12 +25,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
        > /etc/apt/sources.list.d/github-cli.list \
     && apt-get update && apt-get install -y --no-install-recommends nodejs gh \
+    && pip3 install --no-cache-dir --break-system-packages mistral-vibe \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root sandbox user (unlocked for key-only SSH; password auth disabled)
 RUN useradd -m -s /bin/bash agent \
     && usermod -p '*' agent \
     && mkdir -p /home/agent/.ssh /workspace \
+    && ln -s /workspace /home/agent/workspace \
     && chmod 700 /home/agent/.ssh \
     && chown -R agent:agent /home/agent /workspace
 

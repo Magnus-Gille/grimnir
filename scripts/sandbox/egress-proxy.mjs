@@ -28,6 +28,16 @@ export const DEV_ALLOWLIST_HOSTS = Object.freeze([
   'api.anthropic.com:443',
   'api.openai.com:443',
   'generativelanguage.googleapis.com:443',
+  // Antigravity Remote-SSH account & Hub endpoints (calibrated from Pilot #1 audit log, GRIM-271)
+  'oauth2.googleapis.com:443',
+  'aicode.googleapis.com:443',
+  'daily-cloudcode-pa.googleapis.com:443',
+  'businessaicode.googleapis.com:443',
+  'jetski-webchannel.googleapis.com:443',
+  'www.googleapis.com:443',
+  'storage.googleapis.com:443',
+  'lh3.googleusercontent.com:443',
+  'play.googleapis.com:443',
 ]);
 
 export function parseAllowRule(raw) {

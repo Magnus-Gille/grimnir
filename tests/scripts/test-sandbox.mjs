@@ -56,14 +56,17 @@ for (const repo of ['gille-inference', '_template']) {
   const plan = buildLaunchPlan('gille-inference', 'code', {
     turbo: true,
     homeDir: '/home/example',
-    env: { GRIMNIR_M5_INFERENCE_ENDPOINT: 'm5-inference.internal:8080' },
+    env: { GRIMNIR_M5_GATEWAY_URL: 'https://inference.gille.ai' },
   });
   assert.equal(plan.ssh.alias, 'sandbox-gille-inference');
   assert.equal(plan.ssh.host, '127.0.0.1');
   assert.ok(plan.ssh.port >= 22200 && plan.ssh.port < 22300);
   assert.equal(plan.secrets.keychain, 'agent.keychain-db');
   assert.equal(plan.network.containerNetwork, 'grimnir-isolated');
-  assert.ok(plan.network.allowedHosts.includes('m5-inference.internal:8080'));
+  assert.equal(plan.network.egressMode, 'enforce');
+  assert.equal(plan.m5GatewayUrl, 'https://inference.gille.ai');
+  assert.ok(plan.network.allowedHosts.includes('inference.gille.ai:443'));
+  assert.ok(plan.network.allowedHosts.includes('aicode.googleapis.com:443'));
   assert.ok(plan.network.allowedHosts.includes('api.github.com:443'));
   assert.doesNotMatch(JSON.stringify(plan.mounts), /Keychains|\.ssh|Documents/);
 
