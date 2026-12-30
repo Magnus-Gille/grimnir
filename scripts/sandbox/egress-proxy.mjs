@@ -23,6 +23,7 @@ export const DEV_ALLOWLIST_HOSTS = Object.freeze([
   'objects.githubusercontent.com:443',
   'raw.githubusercontent.com:443',
   'release-assets.githubusercontent.com:443',
+  '*.actions.githubusercontent.com:443',
   'registry.npmjs.org:443',
   'pypi.org:443',
   'files.pythonhosted.org:443',
