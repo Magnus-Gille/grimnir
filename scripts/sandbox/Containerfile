@@ -27,8 +27,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get update && apt-get install -y --no-install-recommends nodejs gh \
     && rm -rf /var/lib/apt/lists/*
 
-# Non-root sandbox user
+# Non-root sandbox user (unlocked for key-only SSH; password auth disabled)
 RUN useradd -m -s /bin/bash agent \
+    && usermod -p '*' agent \
     && mkdir -p /home/agent/.ssh /workspace \
     && chmod 700 /home/agent/.ssh \
     && chown -R agent:agent /home/agent /workspace
