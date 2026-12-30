@@ -119,6 +119,11 @@ the annotation, not only the filename.
   coverage states. W0.2 is disarmed; Heimdall is read-only and Verdandi is optional projection.
 - `docs/adr-009-host-os-updates-and-guarded-reboots.md` — Owner host policy for `huginmunin`,
   `m5`, and `nas`, outside the ADR-008 lane and separate from `maintenance-policy` v1: codename-bound
+- `docs/adr-010-safe-turbo-sandbox.md` and `docs/sandbox-profile-v1.schema.json` — Safe Turbo Sandbox
+  architecture (`GRIM-270`): 100% OSS shared Lima VM + per-project containers, loopback `SSH Host`
+  integration for Antigravity/IDEs/CLIs, central deny-by-default capability manifests under
+  `sandboxes/<repo>.json`, `agent.keychain-db`-only secrets, HTTP/CONNECT egress allowlist proxy
+  (`audit` → `enforce`), and complementary macOS `host-guard.sh`
   unattended-upgrades origins (incl. the Raspberry Pi archive and Ubuntu `-updates`), Pi bootloader
   EEPROM as the only flashed firmware, Brokkr's guarded nightly reboot (workload, package, load,
   terminal, unlock and alert-path guards, latch, post-boot and daily health checks), no agent

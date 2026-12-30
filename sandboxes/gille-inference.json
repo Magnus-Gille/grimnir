@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "repository": {
+    "owner": "Magnus-Gille",
+    "name": "gille-inference"
+  },
+  "default_profile": "code",
+  "profiles": {
+    "code": {
+      "description": "Pilot #1 Turbo-safe coding & M5 dogfooding profile: repo+worktrees RW, M5 inference only, dev-allowlist egress, zero SSH and zero login.keychain-db access.",
+      "turbo_allowed": true,
+      "filesystem": {
+        "repo_rw": true,
+        "worktrees_rw": true,
+        "extra_ro_mounts": []
+      },
+      "m5": "inference",
+      "network": "dev-allowlist",
+      "egress_mode": "audit",
+      "secrets": {
+        "keychain": "agent.keychain-db",
+        "inject_env": [
+          "M5_API_KEY",
+          "GH_TOKEN",
+          "TIX_TOKEN",
+          "MUNIN_TOKEN"
+        ]
+      },
+      "git_github": {
+        "mode": "repo-scoped-pat",
+        "token_env": "GH_TOKEN"
+      },
+      "grimnir_services": [
+        "tix",
+        "munin-memory"
+      ],
+      "remote_hosts": []
+    },
+    "ops": {
+      "description": "Interactive owner-approved M5 deployment/roster profile (never Turbo-eligible).",
+      "turbo_allowed": false,
+      "filesystem": {
+        "repo_rw": true,
+        "worktrees_rw": true,
+        "extra_ro_mounts": []
+      },
+      "m5": "host-ops",
+      "network": "dev-allowlist",
+      "egress_mode": "enforce",
+      "secrets": {
+        "keychain": "agent.keychain-db",
+        "inject_env": [
+          "M5_API_KEY",
+          "GH_TOKEN",
+          "TIX_TOKEN",
+          "MUNIN_TOKEN"
+        ]
+      },
+      "git_github": {
+        "mode": "repo-scoped-pat",
+        "token_env": "GH_TOKEN"
+      },
+      "grimnir_services": [
+        "tix",
+        "munin-memory",
+        "heimdall-read"
+      ],
+      "remote_hosts": [
+        "node-m5"
+      ]
+    }
+  }
+}

@@ -1,0 +1,456 @@
+#!/usr/bin/env node
+
+/**
+ * Grimnir Safe Turbo Sandbox launcher & validator (ADR-010, GRIM-270).
+ *
+ * Manages 100% OSS Lima-hosted per-project containers with:
+ *   - Centralized deny-by-default capability profiles in grimnir/sandboxes/<repo>.json
+ *   - Scoped secrets read from agent.keychain-db (never login.keychain-db)
+ *   - Loopback SSH Host entries in ~/.ssh/config.d/grimnir-sandboxes (for Antigravity, IDEs & CLIs)
+ *   - Internal container network + HTTP/CONNECT egress allowlist proxy (audit | enforce)
+ *
+ * Usage:
+ *   node scripts/sandbox/grimnir-sandbox.mjs validate [repo]
+ *   node scripts/sandbox/grimnir-sandbox.mjs list
+ *   node scripts/sandbox/grimnir-sandbox.mjs up <repo> [profile] [--turbo] [--egress-mode=audit|enforce] [--dry-run]
+ *   node scripts/sandbox/grimnir-sandbox.mjs down <repo> [profile]
+ *   node scripts/sandbox/grimnir-sandbox.mjs ssh <repo> [profile]
+ *   node scripts/sandbox/grimnir-sandbox.mjs verify <repo> [profile]
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { validateSchema } from '../lib/code-health-schema.mjs';
+import { DEV_ALLOWLIST_HOSTS } from './egress-proxy.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const REPO_ROOT = path.resolve(__dirname, '../..');
+export const SANDBOXES_DIR = path.join(REPO_ROOT, 'sandboxes');
+export const SCHEMA_PATH = path.join(REPO_ROOT, 'docs', 'sandbox-profile-v1.schema.json');
+export const LIMA_INSTANCE = 'grimnir-sandbox-host';
+export const BASE_IMAGE = 'grimnir-sandbox:v1';
+export const ISOLATED_NETWORK = 'grimnir-isolated';
+const SSH_PORT_BASE = 22200;
+const SSH_PORT_SPAN = 100;
+
+export function validateSandboxManifest(manifest, schema = null) {
+  const activeSchema = schema || JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+  const envelopeSchema = {
+    type: 'object',
+    additionalProperties: false,
+    required: activeSchema.required,
+    properties: {
+      schema_version: activeSchema.properties.schema_version,
+      repository: activeSchema.properties.repository,
+      default_profile: activeSchema.properties.default_profile,
+      profiles: { type: 'object' },
+    },
+  };
+  const envelopeCheck = { ...manifest, profiles: manifest && typeof manifest.profiles === 'object' && !Array.isArray(manifest.profiles) ? {} : manifest?.profiles };
+  const schemaErrors = validateSchema(
+    { ...envelopeSchema, properties: { ...envelopeSchema.properties, profiles: { type: 'object', additionalProperties: false, properties: {} } } },
+    envelopeCheck,
+  );
+  if (schemaErrors.length > 0) {
+    return { valid: false, schemaErrors, semanticErrors: [] };
+  }
+
+  const profileSchema = {
+    ...activeSchema.$defs.profile,
+    $defs: activeSchema.$defs,
+  };
+  const profileErrors = [];
+  for (const [name, profile] of Object.entries(manifest.profiles)) {
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) {
+      profileErrors.push(`$.profiles.${name}: invalid profile name`);
+      continue;
+    }
+    for (const err of validateSchema(profileSchema, profile)) {
+      profileErrors.push(err.replace(/^\$/, `$.profiles.${name}`));
+    }
+  }
+  if (profileErrors.length > 0) {
+    return { valid: false, schemaErrors: profileErrors, semanticErrors: [] };
+  }
+
+  const semanticErrors = [];
+  if (!Object.prototype.hasOwnProperty.call(manifest.profiles, manifest.default_profile)) {
+    semanticErrors.push(`$.default_profile: "${manifest.default_profile}" is not defined in profiles`);
+  }
+
+  for (const [name, profile] of Object.entries(manifest.profiles)) {
+    const p = `$.profiles.${name}`;
+    if (profile.turbo_allowed && profile.m5 === 'host-ops') {
+      semanticErrors.push(`${p}: turbo_allowed cannot be true when m5 is "host-ops"`);
+    }
+    if (profile.turbo_allowed && profile.remote_hosts.length > 0) {
+      semanticErrors.push(`${p}: turbo_allowed cannot be true when remote_hosts is non-empty`);
+    }
+    if (profile.secrets.keychain !== 'agent.keychain-db') {
+      semanticErrors.push(`${p}.secrets.keychain: must be "agent.keychain-db" (never login.keychain-db)`);
+    }
+    if (profile.git_github.mode === 'repo-scoped-pat') {
+      if (!profile.git_github.token_env) {
+        semanticErrors.push(`${p}.git_github.token_env: required when mode is "repo-scoped-pat"`);
+      } else if (!profile.secrets.inject_env.includes(profile.git_github.token_env)) {
+        semanticErrors.push(`${p}.secrets.inject_env: must include "${profile.git_github.token_env}" for repo-scoped-pat`);
+      }
+    }
+    if (profile.m5 === 'none' && profile.secrets.inject_env.includes('M5_API_KEY')) {
+      semanticErrors.push(`${p}.secrets.inject_env: cannot inject M5_API_KEY when m5 is "none"`);
+    }
+  }
+
+  return {
+    valid: semanticErrors.length === 0,
+    schemaErrors: [],
+    semanticErrors,
+  };
+}
+
+export function deterministicSshPort(repoName, profileName) {
+  const digest = crypto.createHash('sha256').update(`${repoName}:${profileName}`).digest();
+  return SSH_PORT_BASE + (digest.readUInt16BE(0) % SSH_PORT_SPAN);
+}
+
+export function sshHostAlias(repoName, profileName, defaultProfile) {
+  return profileName === defaultProfile
+    ? `sandbox-${repoName}`
+    : `sandbox-${repoName}-${profileName}`;
+}
+
+export function containerNameFor(repoName, profileName) {
+  return `grimnir-sbx-${repoName}-${profileName}`.replace(/[^a-z0-9-]/gi, '-').toLowerCase();
+}
+
+export function resolveAllowedEgressHosts(profile, env = process.env) {
+  if (profile.network === 'none') return [];
+  if (profile.network === 'internet') return ['*'];
+
+  const hosts = [];
+  if (profile.network === 'dev-allowlist') {
+    hosts.push(...DEV_ALLOWLIST_HOSTS);
+  }
+  if (profile.m5 === 'inference' || profile.m5 === 'compute') {
+    const m5Host = (env.GRIMNIR_M5_INFERENCE_ENDPOINT || '').trim();
+    if (m5Host) hosts.push(m5Host);
+  }
+  if (profile.grimnir_services.includes('tix')) {
+    const tixHost = (env.GRIMNIR_TIX_ENDPOINT || 'tickets-mcp.gille.ai:443').trim();
+    if (tixHost) hosts.push(tixHost);
+  }
+  if (profile.grimnir_services.includes('munin-memory')) {
+    const muninHost = (env.GRIMNIR_MUNIN_ENDPOINT || '').trim();
+    if (muninHost) hosts.push(muninHost);
+  }
+  if (profile.grimnir_services.includes('heimdall-read')) {
+    const heimdallHost = (env.GRIMNIR_HEIMDALL_ENDPOINT || '').trim();
+    if (heimdallHost) hosts.push(heimdallHost);
+  }
+  if (Array.isArray(profile.extra_allowed_hosts)) {
+    hosts.push(...profile.extra_allowed_hosts);
+  }
+  return [...new Set(hosts)].sort();
+}
+
+export function loadRepoManifest(repoName) {
+  const file = path.join(SANDBOXES_DIR, `${repoName}.json`);
+  if (!fs.existsSync(file)) {
+    throw new Error(`No sandbox manifest found for "${repoName}" at ${file}`);
+  }
+  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const validation = validateSandboxManifest(manifest);
+  if (!validation.valid) {
+    throw new Error(`Invalid sandbox manifest ${file}: ${JSON.stringify(validation)}`);
+  }
+  return manifest;
+}
+
+export function buildLaunchPlan(repoName, requestedProfile = null, options = {}) {
+  const manifest = loadRepoManifest(repoName);
+  const profileName = requestedProfile || manifest.default_profile;
+  const profile = manifest.profiles[profileName];
+  if (!profile) {
+    throw new Error(`Profile "${profileName}" not found in sandboxes/${repoName}.json`);
+  }
+  if (options.turbo && !profile.turbo_allowed) {
+    throw new Error(`Profile "${repoName}:${profileName}" prohibits Turbo mode (turbo_allowed=false).`);
+  }
+
+  const egressMode = options.egressMode || profile.egress_mode;
+  if (egressMode !== 'audit' && egressMode !== 'enforce') {
+    throw new Error(`Invalid egress mode "${egressMode}" (expected audit or enforce)`);
+  }
+
+  const port = deterministicSshPort(repoName, profileName);
+  const alias = sshHostAlias(repoName, profileName, manifest.default_profile);
+  const containerName = containerNameFor(repoName, profileName);
+  const homeDir = options.homeDir || os.homedir();
+  const keyPath = path.join(homeDir, '.config', 'grimnir-sandbox', 'keys', `${repoName}_${profileName}_ed25519`);
+  const sshConfigPath = path.join(homeDir, '.ssh', 'config.d', 'grimnir-sandboxes');
+
+  const mounts = [
+    {
+      source: `/mnt/grimnir-repos/${repoName}`,
+      target: '/workspace',
+      readonly: !profile.filesystem.repo_rw,
+    },
+  ];
+  if (profile.filesystem.worktrees_rw) {
+    mounts.push({
+      source: `/mnt/grimnir-repos/${repoName}-worktrees`,
+      target: '/workspace-worktrees',
+      readonly: false,
+      optional: true,
+    });
+  }
+
+  const networkMode = profile.network === 'none'
+    ? 'none'
+    : (profile.network === 'internet' ? 'bridge' : ISOLATED_NETWORK);
+  const allowedHosts = resolveAllowedEgressHosts(profile, options.env);
+  const proxyPort = 18000 + (port - SSH_PORT_BASE);
+
+  const sshConfigBlock = [
+    `# BEGIN grimnir-sandbox ${alias}`,
+    `Host ${alias}`,
+    '  HostName 127.0.0.1',
+    `  Port ${port}`,
+    '  User agent',
+    `  IdentityFile ${keyPath}`,
+    '  IdentitiesOnly yes',
+    '  StrictHostKeyChecking accept-new',
+    '  UserKnownHostsFile ~/.config/grimnir-sandbox/known_hosts',
+    `# END grimnir-sandbox ${alias}`,
+  ].join('\n');
+
+  return {
+    repository: manifest.repository,
+    profileName,
+    profile,
+    limaInstance: LIMA_INSTANCE,
+    containerName,
+    image: BASE_IMAGE,
+    ssh: { alias, host: '127.0.0.1', port, keyPath, sshConfigPath, sshConfigBlock },
+    mounts,
+    network: {
+      tier: profile.network,
+      containerNetwork: networkMode,
+      egressMode,
+      proxyPort,
+      allowedHosts,
+    },
+    secrets: {
+      keychain: profile.secrets.keychain,
+      injectEnv: [...profile.secrets.inject_env],
+    },
+  };
+}
+
+function upsertSshConfig(sshConfigPath, alias, block) {
+  fs.mkdirSync(path.dirname(sshConfigPath), { recursive: true, mode: 0o700 });
+  const existing = fs.existsSync(sshConfigPath) ? fs.readFileSync(sshConfigPath, 'utf8') : '';
+  const pattern = new RegExp(`# BEGIN grimnir-sandbox ${alias}[\\s\\S]*?# END grimnir-sandbox ${alias}\\n?`, 'g');
+  const cleaned = existing.replace(pattern, '').trimEnd();
+  const next = cleaned ? `${cleaned}\n\n${block}\n` : `${block}\n`;
+  fs.writeFileSync(sshConfigPath, next, { encoding: 'utf8', mode: 0o600 });
+}
+
+function ensureSandboxKey(keyPath) {
+  if (fs.existsSync(keyPath)) return;
+  fs.mkdirSync(path.dirname(keyPath), { recursive: true, mode: 0o700 });
+  execFileSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-C', `grimnir-sandbox:${path.basename(keyPath)}`, '-f', keyPath], {
+    stdio: 'pipe',
+  });
+  fs.chmodSync(keyPath, 0o600);
+}
+
+function readAgentKeychainSecret(secretName, homeDir = os.homedir()) {
+  const keychainPath = path.join(homeDir, 'Library', 'Keychains', 'agent.keychain-db');
+  if (keychainPath.includes('login.keychain')) {
+    throw new Error('Refusing to read login.keychain-db');
+  }
+  if (!fs.existsSync(keychainPath)) return '';
+  const proc = spawnSync('security', ['find-generic-password', '-s', `grimnir-sandbox:${secretName}`, '-w', keychainPath], {
+    encoding: 'utf8',
+  });
+  return proc.status === 0 ? proc.stdout.trim() : '';
+}
+
+function ensureLimaAvailable() {
+  const proc = spawnSync('limactl', ['--version'], { encoding: 'utf8' });
+  if (proc.status !== 0) {
+    throw new Error('limactl is not installed. Install 100% OSS Lima first: brew install lima');
+  }
+}
+
+function runUp(plan) {
+  ensureLimaAvailable();
+  ensureSandboxKey(plan.ssh.keyPath);
+  upsertSshConfig(plan.ssh.sshConfigPath, plan.ssh.alias, plan.ssh.sshConfigBlock);
+
+  const listProc = spawnSync('limactl', ['list', '--json'], { encoding: 'utf8' });
+  const exists = (listProc.stdout || '').includes(`"name":"${LIMA_INSTANCE}"`);
+  if (!exists) {
+    execFileSync('limactl', ['start', '--name', LIMA_INSTANCE, '--tty=false', path.join(__dirname, 'lima-host.yaml')], {
+      stdio: 'inherit',
+    });
+  } else {
+    execFileSync('limactl', ['start', LIMA_INSTANCE], { stdio: 'inherit' });
+  }
+
+  // Ensure isolated container network exists inside Lima
+  if (plan.network.containerNetwork === ISOLATED_NETWORK) {
+    spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'network', 'create', '--internal', ISOLATED_NETWORK], {
+      stdio: 'pipe',
+    });
+  }
+
+  // Build nerdctl run command
+  const pubKey = fs.readFileSync(`${plan.ssh.keyPath}.pub`, 'utf8').trim();
+  const args = [
+    'shell', LIMA_INSTANCE, '--',
+    'nerdctl', 'run', '-d', '--rm',
+    '--name', plan.containerName,
+    '--network', plan.network.containerNetwork,
+    '-p', `127.0.0.1:${plan.ssh.port}:22`,
+    '-e', 'NODE_USE_ENV_PROXY=1',
+  ];
+
+  if (plan.network.tier === 'dev-allowlist' || plan.network.tier === 'tailnet-only') {
+    const proxyUrl = `http://host.lima.internal:${plan.network.proxyPort}`;
+    args.push('-e', `HTTP_PROXY=${proxyUrl}`, '-e', `HTTPS_PROXY=${proxyUrl}`, '-e', 'NO_PROXY=localhost,127.0.0.1');
+  }
+
+  for (const envName of plan.secrets.injectEnv) {
+    const val = readAgentKeychainSecret(envName);
+    if (val) args.push('-e', `${envName}=${val}`);
+  }
+
+  for (const m of plan.mounts) {
+    args.push('-v', `${m.source}:${m.target}:${m.readonly ? 'ro' : 'rw'}`);
+  }
+
+  args.push(plan.image);
+  execFileSync('limactl', args, { stdio: 'inherit' });
+
+  // Inject sandbox-only public key for agent user
+  execFileSync(
+    'limactl',
+    ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', plan.containerName, 'sh', '-lc',
+      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && chmod 600 /home/agent/.ssh/authorized_keys && chown agent:agent /home/agent/.ssh/authorized_keys`],
+    { stdio: 'inherit' },
+  );
+
+  console.log(`Sandbox ready: ssh ${plan.ssh.alias} (127.0.0.1:${plan.ssh.port})`);
+  console.log(`Antigravity / IDE: select SSH Host -> ${plan.ssh.alias}`);
+}
+
+function runVerify(plan) {
+  ensureLimaAvailable();
+  const checkScript = [
+    'set -eu',
+    'test ! -e "$HOME/Library/Keychains"',
+    'test ! -e "/Users"',
+    'test ! -e "$HOME/.ssh/id_ed25519"',
+    'test ! -e "$HOME/.ssh/id_rsa"',
+    'test -d /workspace/.git',
+    'echo "SANDBOX_ISOLATION_OK"',
+  ].join(' && ');
+  const out = execFileSync(
+    'limactl',
+    ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-u', 'agent', plan.containerName, 'sh', '-lc', checkScript],
+    { encoding: 'utf8' },
+  );
+  process.stdout.write(out);
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const cmd = args[0] || 'list';
+  const flags = {
+    dryRun: args.includes('--dry-run'),
+    turbo: args.includes('--turbo'),
+    egressMode: (args.find((a) => a.startsWith('--egress-mode=')) || '').split('=')[1] || null,
+  };
+  const positional = args.slice(1).filter((a) => !a.startsWith('--'));
+
+  if (cmd === 'list') {
+    const files = fs.readdirSync(SANDBOXES_DIR).filter((f) => f.endsWith('.json') && !f.startsWith('_')).sort();
+    for (const file of files) {
+      const m = loadRepoManifest(file.replace(/\.json$/, ''));
+      const names = Object.entries(m.profiles).map(([k, v]) => `${k}${v.turbo_allowed ? ' (turbo)' : ' (interactive-only)'}`);
+      console.log(`${m.repository.name}: ${names.join(', ')}`);
+    }
+    return;
+  }
+
+  if (cmd === 'validate') {
+    const files = positional[0]
+      ? [`${positional[0]}.json`]
+      : fs.readdirSync(SANDBOXES_DIR).filter((f) => f.endsWith('.json')).sort();
+    for (const file of files) {
+      const m = JSON.parse(fs.readFileSync(path.join(SANDBOXES_DIR, file), 'utf8'));
+      const res = validateSandboxManifest(m);
+      if (!res.valid) {
+        console.error(`INVALID ${file}:`, JSON.stringify(res, null, 2));
+        process.exit(1);
+      }
+      console.log(`OK ${file} (${Object.keys(m.profiles).join(', ')})`);
+    }
+    return;
+  }
+
+  const repoName = positional[0];
+  const profileName = positional[1] || null;
+  if (!repoName) {
+    console.error('Usage: grimnir-sandbox <up|down|ssh|verify|validate|list> <repo> [profile] [--turbo] [--dry-run]');
+    process.exit(2);
+  }
+
+  const plan = buildLaunchPlan(repoName, profileName, flags);
+  if (cmd === 'up') {
+    if (flags.dryRun) {
+      console.log(JSON.stringify(plan, null, 2));
+      return;
+    }
+    runUp(plan);
+    return;
+  }
+
+  if (cmd === 'down') {
+    if (flags.dryRun) {
+      console.log(`Would stop container ${plan.containerName} in ${LIMA_INSTANCE}`);
+      return;
+    }
+    ensureLimaAvailable();
+    spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'rm', '-f', plan.containerName], { stdio: 'inherit' });
+    return;
+  }
+
+  if (cmd === 'ssh') {
+    if (flags.dryRun) {
+      console.log(`ssh -F ${plan.ssh.sshConfigPath} ${plan.ssh.alias}`);
+      return;
+    }
+    execFileSync('ssh', ['-F', plan.ssh.sshConfigPath, plan.ssh.alias], { stdio: 'inherit' });
+    return;
+  }
+
+  if (cmd === 'verify') {
+    runVerify(plan);
+    return;
+  }
+
+  console.error(`Unknown subcommand: ${cmd}`);
+  process.exit(2);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  main();
+}
