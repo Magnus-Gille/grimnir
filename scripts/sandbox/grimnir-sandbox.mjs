@@ -222,6 +222,7 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
     '  HostName 127.0.0.1',
     `  Port ${port}`,
     '  User agent',
+    `  ProxyCommand limactl shell ${LIMA_INSTANCE} -- nerdctl exec -i ${containerName} /usr/sbin/sshd -i`,
     `  IdentityFile ${keyPath}`,
     '  IdentitiesOnly yes',
     '  StrictHostKeyChecking accept-new',
@@ -311,11 +312,16 @@ function runUp(plan) {
     });
   }
 
-  // Build nerdctl run command
+  // Remove any prior container with the same name for idempotent startup
+  spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'rm', '-f', plan.containerName], {
+    stdio: 'pipe',
+  });
+
+  // Build nerdctl run command (nerdctl forbids -d with --rm)
   const pubKey = fs.readFileSync(`${plan.ssh.keyPath}.pub`, 'utf8').trim();
   const args = [
     'shell', LIMA_INSTANCE, '--',
-    'nerdctl', 'run', '-d', '--rm',
+    'nerdctl', 'run', '-d',
     '--name', plan.containerName,
     '--network', plan.network.containerNetwork,
     '-p', `127.0.0.1:${plan.ssh.port}:22`,
@@ -333,6 +339,10 @@ function runUp(plan) {
   }
 
   for (const m of plan.mounts) {
+    if (m.optional) {
+      const existsProc = spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'test', '-d', m.source], { stdio: 'pipe' });
+      if (existsProc.status !== 0) continue;
+    }
     args.push('-v', `${m.source}:${m.target}:${m.readonly ? 'ro' : 'rw'}`);
   }
 
@@ -451,6 +461,6 @@ function main() {
   process.exit(2);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(process.argv[1])) {
   main();
 }

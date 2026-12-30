@@ -12,6 +12,7 @@
  *   node scripts/sandbox/egress-proxy.mjs --port 18080 --mode enforce --allow github.com:443,api.github.com:443
  */
 
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -180,7 +181,7 @@ export function createEgressProxy({
   return server;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(process.argv[1])) {
   const args = process.argv.slice(2);
   let host = '127.0.0.1';
   let port = 18080;
