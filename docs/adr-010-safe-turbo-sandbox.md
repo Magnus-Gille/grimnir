@@ -28,7 +28,8 @@ We want fast, multi-project Turbo execution across all Grimnir repositories with
 
 4. **Scoped Secrets Boundary (v1 Simple):**
    - The macOS host launcher reads **only** the secret names declared in the profile from a dedicated, minimal **`agent.keychain-db`** (never `login.keychain-db`) and injects them ephemerally into the container environment/tmpfs.
-   - GitHub access uses a **repo-scoped fine-grained PAT** (single repo, feature-branch push + PR only; `main` protected). Personal passwords and master SSH keys never enter the VM.
+   - GitHub access uses a **repo-scoped fine-grained PAT** (single repo, `Contents: Read and write`, `Pull requests: Read and write`, `Actions: Read and write` so agents can rerun transient runner failures via `gh run rerun --failed`; `main` stays protected). Personal passwords and master SSH keys never enter the VM.
+   - **PR Review inside `:code` Sandboxes (`GRIM-281`):** Standalone external review CLIs (`codex`, `agy`) are intentionally omitted from `:code` containers to avoid injecting extra LLM API keys; in-session read-only subagent review inside Antigravity substitutes for standalone CLI review.
 
 5. **Network Egress Control (`audit` → `enforce`):**
    - Containers attach to an **internal container network** (`--internal`, no direct outbound route).
