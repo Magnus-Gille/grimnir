@@ -35,15 +35,19 @@ RUN useradd -m -s /bin/bash agent \
     && chown -R agent:agent /home/agent /workspace
 
 # Lock down sshd: key-only auth, no password, no root login, no agent forwarding
+# PermitUserEnvironment passes scoped sandbox env (proxy + agent.keychain-db tokens) into SSH sessions
 RUN printf '%s\n' \
     'PermitRootLogin no' \
     'PasswordAuthentication no' \
     'KbdInteractiveAuthentication no' \
     'PubkeyAuthentication yes' \
     'AllowAgentForwarding no' \
+    'PermitUserEnvironment yes' \
     'AllowUsers agent' \
     'AuthorizedKeysFile .ssh/authorized_keys' \
-    > /etc/ssh/sshd_config.d/99-grimnir-sandbox.conf
+    > /etc/ssh/sshd_config.d/99-grimnir-sandbox.conf \
+    && git config --system --add safe.directory /workspace \
+    && git config --system --add safe.directory /workspace-worktrees
 
 WORKDIR /workspace
 EXPOSE 22

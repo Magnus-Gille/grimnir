@@ -328,14 +328,18 @@ function runUp(plan) {
     '-e', 'NODE_USE_ENV_PROXY=1',
   ];
 
+  const sshEnvLines = ['NODE_USE_ENV_PROXY=1'];
   if (plan.network.tier === 'dev-allowlist' || plan.network.tier === 'tailnet-only') {
     const proxyUrl = `http://host.lima.internal:${plan.network.proxyPort}`;
     args.push('-e', `HTTP_PROXY=${proxyUrl}`, '-e', `HTTPS_PROXY=${proxyUrl}`, '-e', 'NO_PROXY=localhost,127.0.0.1');
+    sshEnvLines.push(`HTTP_PROXY=${proxyUrl}`, `HTTPS_PROXY=${proxyUrl}`, 'NO_PROXY=localhost,127.0.0.1');
   }
 
   for (const envName of plan.secrets.injectEnv) {
     const val = readAgentKeychainSecret(envName);
-    if (val) args.push('-e', `${envName}=${val}`);
+    if (val) {
+      sshEnvLines.push(`${envName}=${val}`);
+    }
   }
 
   for (const m of plan.mounts) {
@@ -349,12 +353,12 @@ function runUp(plan) {
   args.push(plan.image);
   execFileSync('limactl', args, { stdio: 'inherit' });
 
-  // Inject sandbox-only public key for agent user
+  // Inject sandbox-only public key and scoped SSH session environment via stdin (never on argv)
   execFileSync(
     'limactl',
-    ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', plan.containerName, 'sh', '-lc',
-      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && chmod 600 /home/agent/.ssh/authorized_keys && chown agent:agent /home/agent/.ssh/authorized_keys`],
-    { stdio: 'inherit' },
+    ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
+      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment`],
+    { input: `${sshEnvLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
   );
 
   console.log(`Sandbox ready: ssh ${plan.ssh.alias} (127.0.0.1:${plan.ssh.port})`);
