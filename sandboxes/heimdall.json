@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "repository": {
+    "owner": "Magnus-Gille",
+    "name": "heimdall"
+  },
+  "default_profile": "code",
+  "profiles": {
+    "code": {
+      "description": "Turbo-safe Node.js/SQLite coding profile for heimdall: repo+worktrees RW, M5 inference only, dev-allowlist egress, zero SSH/deploy and zero login.keychain-db access.",
+      "turbo_allowed": true,
+      "filesystem": {
+        "repo_rw": true,
+        "worktrees_rw": true,
+        "extra_ro_mounts": []
+      },
+      "m5": "inference",
+      "network": "dev-allowlist",
+      "egress_mode": "enforce",
+      "secrets": {
+        "keychain": "agent.keychain-db",
+        "inject_env": [
+          "M5_API_KEY",
+          "GH_TOKEN",
+          "TIX_TOKEN",
+          "MUNIN_TOKEN"
+        ]
+      },
+      "git_github": {
+        "mode": "repo-scoped-pat",
+        "token_env": "GH_TOKEN"
+      },
+      "grimnir_services": [
+        "tix",
+        "munin-memory"
+      ],
+      "remote_hosts": []
+    }
+  }
+}
