@@ -17,6 +17,11 @@
       "m5": "inference",
       "network": "dev-allowlist",
       "egress_mode": "enforce",
+      "extra_allowed_hosts": [
+        "huggingface.co:443",
+        "*.huggingface.co:443",
+        "*.hf.co:443"
+      ],
       "secrets": {
         "keychain": "agent.keychain-db",
         "inject_env": [
