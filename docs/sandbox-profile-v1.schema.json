@@ -61,6 +61,15 @@
           "properties": {
             "repo_rw": { "type": "boolean" },
             "worktrees_rw": { "type": "boolean" },
+            "repos": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$"
+              }
+            },
             "extra_ro_mounts": {
               "type": "array",
               "maxItems": 16,

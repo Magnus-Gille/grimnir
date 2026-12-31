@@ -245,19 +245,51 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
   const sshConfigPath = path.join(homeDir, '.ssh', 'config.d', 'grimnir-sandboxes');
   const port = allocateSshPort(repoName, profileName, alias, sshConfigPath);
 
-  const mounts = [
-    {
+  const multiRepos = Array.isArray(profile.filesystem.repos) && profile.filesystem.repos.length > 0
+    ? profile.filesystem.repos
+    : null;
+
+  const mounts = [];
+  const nodeModulesVolumes = [];
+  if (multiRepos) {
+    for (const r of multiRepos) {
+      mounts.push({
+        source: `/mnt/grimnir-repos/${r}`,
+        target: `/workspace/${r}`,
+        readonly: !profile.filesystem.repo_rw,
+      });
+      if (profile.filesystem.worktrees_rw) {
+        mounts.push({
+          source: `/mnt/grimnir-repos/${r}-worktrees`,
+          target: `/workspace-worktrees/${r}`,
+          readonly: false,
+          optional: true,
+        });
+      }
+      nodeModulesVolumes.push({
+        volume: `${containerName}-${r}-node-modules`.replace(/[^a-z0-9-]/gi, '-').toLowerCase(),
+        target: `/workspace/${r}/node_modules`,
+        requireFile: `/mnt/grimnir-repos/${r}/package.json`,
+      });
+    }
+  } else {
+    mounts.push({
       source: `/mnt/grimnir-repos/${repoName}`,
       target: '/workspace',
       readonly: !profile.filesystem.repo_rw,
-    },
-  ];
-  if (profile.filesystem.worktrees_rw) {
-    mounts.push({
-      source: `/mnt/grimnir-repos/${repoName}-worktrees`,
-      target: '/workspace-worktrees',
-      readonly: false,
-      optional: true,
+    });
+    if (profile.filesystem.worktrees_rw) {
+      mounts.push({
+        source: `/mnt/grimnir-repos/${repoName}-worktrees`,
+        target: '/workspace-worktrees',
+        readonly: false,
+        optional: true,
+      });
+    }
+    nodeModulesVolumes.push({
+      volume: `${containerName}-node-modules`,
+      target: '/workspace/node_modules',
+      requireFile: null,
     });
   }
 
@@ -292,6 +324,7 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
     containerName,
     stateVolume: `${containerName}-gemini`,
     nodeModulesVolume: `${containerName}-node-modules`,
+    nodeModulesVolumes,
     image: BASE_IMAGE,
     ssh: { alias, host: '127.0.0.1', port, keyPath, sshConfigPath, sshConfigBlock },
     mounts,
@@ -414,9 +447,17 @@ function runUp(plan) {
 
   // Ensure persistent per-sandbox volumes (isolated inside Lima):
   //   - /home/agent/.gemini: preserves Antigravity conversations & login across restarts
-  //   - /workspace/node_modules: isolates Linux ARM64 ELF native addons from macOS Mach-O binaries (GRIM-276)
+  //   - node_modules volumes: isolate Linux ARM64 ELF native addons from macOS Mach-O binaries (GRIM-276)
   spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', plan.stateVolume], { stdio: 'pipe' });
-  spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', plan.nodeModulesVolume], { stdio: 'pipe' });
+  const activeNodeModules = [];
+  for (const nm of plan.nodeModulesVolumes) {
+    if (nm.requireFile) {
+      const hasPkg = spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'test', '-f', nm.requireFile], { stdio: 'pipe' });
+      if (hasPkg.status !== 0) continue;
+    }
+    spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', nm.volume], { stdio: 'pipe' });
+    activeNodeModules.push(nm);
+  }
 
   // Build nerdctl run command (nerdctl forbids -d with --rm)
   const pubKey = fs.readFileSync(`${plan.ssh.keyPath}.pub`, 'utf8').trim();
@@ -459,17 +500,22 @@ function runUp(plan) {
     }
     args.push('-v', `${m.source}:${m.target}:${m.readonly ? 'ro' : 'rw'}`);
   }
-  // Overlay Linux-only node_modules volume on top of /workspace/node_modules (GRIM-276)
-  args.push('-v', `${plan.nodeModulesVolume}:/workspace/node_modules`);
+  // Overlay Linux-only node_modules volume(s) on top of Node workspaces (GRIM-276)
+  for (const nm of activeNodeModules) {
+    args.push('-v', `${nm.volume}:${nm.target}`);
+  }
 
   args.push(plan.image);
   execFileSync('limactl', args, { stdio: 'inherit' });
 
   // Inject sandbox-only public key and scoped SSH session environment via stdin (never on argv)
+  const chownNmCmd = activeNodeModules.length > 0
+    ? ` && chown agent:agent ${activeNodeModules.map((nm) => nm.target).join(' ')}`
+    : '';
   execFileSync(
     'limactl',
     ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
-      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown -R agent:agent /home/agent/.gemini && chown agent:agent /workspace/node_modules`],
+      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown -R agent:agent /home/agent/.gemini${chownNmCmd}`],
     { input: `${sshEnvLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
   );
 
