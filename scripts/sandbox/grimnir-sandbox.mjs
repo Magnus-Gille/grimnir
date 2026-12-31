@@ -360,6 +360,7 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
       injectEnv: [...profile.secrets.inject_env],
     },
     m5GatewayUrl,
+    nestedSandbox: profile.nested_sandbox === true,
   };
 }
 
@@ -506,6 +507,15 @@ function runUp(plan) {
     '-e', 'NODE_USE_ENV_PROXY=1',
     '-e', 'GIT_TERMINAL_PROMPT=0',
   ];
+  // Opt-in nested unprivileged namespace support (e.g. bwrap for evals tools/sandbox.py, GRIM-288).
+  // Container stays non-root, non-privileged, isolated inside Lima VM on grimnir-isolated network.
+  if (plan.nestedSandbox) {
+    args.push(
+      '--security-opt', 'seccomp=unconfined',
+      '--security-opt', 'apparmor=unconfined',
+      '--security-opt', 'systempaths=unconfined',
+    );
+  }
 
   const sshEnvLines = ['NODE_USE_ENV_PROXY=1', 'GIT_TERMINAL_PROMPT=0'];
   if (proxyUrl) {
