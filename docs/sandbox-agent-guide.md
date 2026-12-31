@@ -24,7 +24,7 @@ Single-repo profiles (`sandboxes/gille-inference.json`, `sandboxes/tokenatlas.js
 
 ## Preconfigured environment inside each sandbox
 
-- **Runtime:** Linux ARM64, Node 24 LTS, Python 3.12 (`uv`, `pytest`), `build-essential`, `python3-dev`.
+- **Runtime:** Linux ARM64, Node 24 LTS, Python 3.12 (`uv`, `pytest`), `bubblewrap` (`bwrap`), `build-essential`, `python3-dev`. (`sandbox-inference` enables `nested_sandbox: true` so `evals/tools/sandbox.py` and `hard_tasks/score.py` can run inner `bwrap` sandboxes.)
 - **Baked-in skill:** `~/.agents/skills/m5-delegate/SKILL.md` (3-layer code factory + M5 delegation, backed by Munin `shared/playbooks` / `m5-delegation-and-code-factory`).
 - **Tools & credentials** (injected from `agent.keychain-db`, never `login.keychain-db`):
   - `gh` + HTTPS git credential helper (`GH_TOKEN`, repo-scoped fine-grained PAT) — `git push` and `gh pr create` work out of the box.

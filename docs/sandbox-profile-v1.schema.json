@@ -54,6 +54,7 @@
       "properties": {
         "description": { "type": "string", "minLength": 1, "maxLength": 240 },
         "turbo_allowed": { "type": "boolean" },
+        "nested_sandbox": { "type": "boolean" },
         "filesystem": {
           "type": "object",
           "additionalProperties": false,

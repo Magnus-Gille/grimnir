@@ -9,6 +9,7 @@
     "code": {
       "description": "Multi-repo Turbo-safe inference & eval pod (gille-inference + evals + tokenatlas): repos RW under /workspace/<repo>, M5 inference only, dev-allowlist egress, zero SSH and zero login.keychain-db access.",
       "turbo_allowed": true,
+      "nested_sandbox": true,
       "filesystem": {
         "repo_rw": true,
         "worktrees_rw": true,
