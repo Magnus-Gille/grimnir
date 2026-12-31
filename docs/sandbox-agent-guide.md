@@ -24,14 +24,15 @@ Single-repo profiles (`sandboxes/gille-inference.json`, `sandboxes/tokenatlas.js
 
 ## Preconfigured environment inside each sandbox
 
-- **Runtime:** Linux ARM64, Node 24 LTS, Python 3.12, `build-essential`, `python3-dev`.
+- **Runtime:** Linux ARM64, Node 24 LTS, Python 3.12 (`uv`, `pytest`), `build-essential`, `python3-dev`.
+- **Baked-in skill:** `~/.agents/skills/m5-delegate/SKILL.md` (3-layer code factory + M5 delegation, backed by Munin `shared/playbooks` / `m5-delegation-and-code-factory`).
 - **Tools & credentials** (injected from `agent.keychain-db`, never `login.keychain-db`):
   - `gh` + HTTPS git credential helper (`GH_TOKEN`, repo-scoped fine-grained PAT) — `git push` and `gh pr create` work out of the box.
   - `tix` (`TIX_TOKEN`) — Plane ticket CLI.
   - `m5` & `vibe` (`M5_GATEWAY_URL=https://inference.gille.ai`, `M5_API_KEY`, `M5_PROFILE=antigravity`) — local M5 inference via egress proxy.
   - `munin-memory` MCP (`MUNIN_TOKEN`) — shared persistent memory.
 - **Node repositories:** Each Node repository mounts its own persistent Linux `node_modules` volume so Linux ARM64 native addons (e.g. `better-sqlite3`) do not collide with macOS Mach-O binaries. Run `npm ci` once inside the container.
-- **Python repositories:** Create a Linux virtual environment in `$HOME` (for example `python3 -m venv ~/.venv-tokenatlas`) so it does not collide with a macOS `.venv` in the mounted workspace.
+- **Python repositories:** Each Python repository mounts its own persistent Linux `.venv` volume (isolating it from macOS `.venv` on the host). Run `uv sync` or `pytest` directly inside the container.
 
 ## Enforced security boundaries
 
