@@ -251,6 +251,7 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
 
   const mounts = [];
   const nodeModulesVolumes = [];
+  const venvVolumes = [];
   if (multiRepos) {
     for (const r of multiRepos) {
       mounts.push({
@@ -269,7 +270,16 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
       nodeModulesVolumes.push({
         volume: `${containerName}-${r}-node-modules`.replace(/[^a-z0-9-]/gi, '-').toLowerCase(),
         target: `/workspace/${r}/node_modules`,
-        requireFile: `/mnt/grimnir-repos/${r}/package.json`,
+        requireAnyFile: [`/mnt/grimnir-repos/${r}/package.json`],
+      });
+      venvVolumes.push({
+        volume: `${containerName}-${r}-venv`.replace(/[^a-z0-9-]/gi, '-').toLowerCase(),
+        target: `/workspace/${r}/.venv`,
+        requireAnyFile: [
+          `/mnt/grimnir-repos/${r}/pyproject.toml`,
+          `/mnt/grimnir-repos/${r}/requirements.txt`,
+        ],
+        requireAnyDir: [`/mnt/grimnir-repos/${r}/.venv`],
       });
     }
   } else {
@@ -289,7 +299,16 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
     nodeModulesVolumes.push({
       volume: `${containerName}-node-modules`,
       target: '/workspace/node_modules',
-      requireFile: null,
+      requireAnyFile: null,
+    });
+    venvVolumes.push({
+      volume: `${containerName}-venv`,
+      target: '/workspace/.venv',
+      requireAnyFile: [
+        `/mnt/grimnir-repos/${repoName}/pyproject.toml`,
+        `/mnt/grimnir-repos/${repoName}/requirements.txt`,
+      ],
+      requireAnyDir: [`/mnt/grimnir-repos/${repoName}/.venv`],
     });
   }
 
@@ -325,6 +344,7 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
     stateVolume: `${containerName}-gemini`,
     nodeModulesVolume: `${containerName}-node-modules`,
     nodeModulesVolumes,
+    venvVolumes,
     image: BASE_IMAGE,
     ssh: { alias, host: '127.0.0.1', port, keyPath, sshConfigPath, sshConfigBlock },
     mounts,
@@ -448,15 +468,30 @@ function runUp(plan) {
   // Ensure persistent per-sandbox volumes (isolated inside Lima):
   //   - /home/agent/.gemini: preserves Antigravity conversations & login across restarts
   //   - node_modules volumes: isolate Linux ARM64 ELF native addons from macOS Mach-O binaries (GRIM-276)
+  //   - .venv volumes: isolate Linux Python virtualenvs from macOS .venv binaries (GRIM-287)
   spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', plan.stateVolume], { stdio: 'pipe' });
-  const activeNodeModules = [];
-  for (const nm of plan.nodeModulesVolumes) {
-    if (nm.requireFile) {
-      const hasPkg = spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'test', '-f', nm.requireFile], { stdio: 'pipe' });
-      if (hasPkg.status !== 0) continue;
+  const activeOverlayVolumes = [];
+  for (const ov of [...plan.nodeModulesVolumes, ...(plan.venvVolumes || [])]) {
+    let needed = !ov.requireAnyFile && !ov.requireAnyDir;
+    if (!needed && Array.isArray(ov.requireAnyFile)) {
+      for (const f of ov.requireAnyFile) {
+        if (spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'test', '-f', f], { stdio: 'pipe' }).status === 0) {
+          needed = true;
+          break;
+        }
+      }
     }
-    spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', nm.volume], { stdio: 'pipe' });
-    activeNodeModules.push(nm);
+    if (!needed && Array.isArray(ov.requireAnyDir)) {
+      for (const d of ov.requireAnyDir) {
+        if (spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'test', '-d', d], { stdio: 'pipe' }).status === 0) {
+          needed = true;
+          break;
+        }
+      }
+    }
+    if (!needed) continue;
+    spawnSync('limactl', ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'volume', 'create', ov.volume], { stdio: 'pipe' });
+    activeOverlayVolumes.push(ov);
   }
 
   // Build nerdctl run command (nerdctl forbids -d with --rm)
@@ -500,22 +535,22 @@ function runUp(plan) {
     }
     args.push('-v', `${m.source}:${m.target}:${m.readonly ? 'ro' : 'rw'}`);
   }
-  // Overlay Linux-only node_modules volume(s) on top of Node workspaces (GRIM-276)
-  for (const nm of activeNodeModules) {
-    args.push('-v', `${nm.volume}:${nm.target}`);
+  // Overlay Linux-only node_modules and .venv volumes on top of workspaces (GRIM-276, GRIM-287)
+  for (const ov of activeOverlayVolumes) {
+    args.push('-v', `${ov.volume}:${ov.target}`);
   }
 
   args.push(plan.image);
   execFileSync('limactl', args, { stdio: 'inherit' });
 
   // Inject sandbox-only public key and scoped SSH session environment via stdin (never on argv)
-  const chownNmCmd = activeNodeModules.length > 0
-    ? ` && chown agent:agent ${activeNodeModules.map((nm) => nm.target).join(' ')}`
+  const chownOverlayCmd = activeOverlayVolumes.length > 0
+    ? ` && chown agent:agent ${activeOverlayVolumes.map((ov) => ov.target).join(' ')}`
     : '';
   execFileSync(
     'limactl',
     ['shell', LIMA_INSTANCE, '--', 'nerdctl', 'exec', '-i', plan.containerName, 'sh', '-lc',
-      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown -R agent:agent /home/agent/.gemini${chownNmCmd}`],
+      `printf '%s\\n' ${JSON.stringify(pubKey)} > /home/agent/.ssh/authorized_keys && cat > /home/agent/.ssh/environment && chmod 600 /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown agent:agent /home/agent/.ssh/authorized_keys /home/agent/.ssh/environment && chown -R agent:agent /home/agent/.gemini${chownOverlayCmd}`],
     { input: `${sshEnvLines.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] },
   );
 

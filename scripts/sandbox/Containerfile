@@ -27,16 +27,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
        > /etc/apt/sources.list.d/github-cli.list \
     && apt-get update && apt-get install -y --no-install-recommends nodejs gh \
-    && pip3 install --no-cache-dir --break-system-packages mistral-vibe \
+    && pip3 install --no-cache-dir --break-system-packages mistral-vibe uv pytest \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root sandbox user (unlocked for key-only SSH; password auth disabled)
 RUN useradd -m -s /bin/bash agent \
     && usermod -p '*' agent \
-    && mkdir -p /home/agent/.ssh /workspace \
+    && mkdir -p /home/agent/.ssh /home/agent/.agents/skills/m5-delegate /workspace \
     && ln -s /workspace /home/agent/workspace \
     && chmod 700 /home/agent/.ssh \
     && chown -R agent:agent /home/agent /workspace
+
+COPY skills/m5-delegate/SKILL.md /home/agent/.agents/skills/m5-delegate/SKILL.md
+RUN chown -R agent:agent /home/agent/.agents
 
 # Lock down sshd: key-only auth, no password, no root login, no agent forwarding
 # PermitUserEnvironment passes scoped sandbox env (proxy + agent.keychain-db tokens) into SSH sessions
@@ -50,8 +53,7 @@ RUN printf '%s\n' \
     'AllowUsers agent' \
     'AuthorizedKeysFile .ssh/authorized_keys' \
     > /etc/ssh/sshd_config.d/99-grimnir-sandbox.conf \
-    && git config --system --add safe.directory /workspace \
-    && git config --system --add safe.directory /workspace-worktrees
+    && git config --system --add safe.directory '*'
 
 WORKDIR /workspace
 EXPOSE 22
