@@ -1,0 +1,248 @@
+# Post-Quantum & Cryptography Mini-CBOM Inventory and Policy (GRIM-285)
+#
+# Public-safe cryptographic bill of materials for the Grimnir fleet.
+# NEVER commit private IP addresses, Tailscale MagicDNS hostnames, secrets,
+# or private key material to this file. Use symbolic host identifiers only.
+#
+# Consumed by:
+#   - grimnir validator: make test-pqc-cbom
+#   - heimdall daily PQC readiness check (HEIM-140)
+
+schema_version: pqc-cbom-v1
+baseline_date: "2026-12-31"
+owner: magnus
+
+policy:
+  root_program_deadline: "2027-03-15"
+  nist_disallowed_deadline: "2028-01-01"
+  cloudflare_p384_leaf_target: "2027-01-15"
+  cert_expiry_warn_days: 30
+  cert_expiry_crit_days: 14
+  software_floors:
+    tailscale: "1.106.4"
+    cloudflared: "2026.10.0"
+    openssh_pq_kex: "9.9"
+    openssh_mldsa: "10.6"
+    openssl: "3.5.0"
+  algorithms:
+    - id: X25519MLKEM768
+      category: tls_kex
+      nist_status: ok
+      root_program_status: ok
+      severity: green
+      notes: Hybrid post-quantum TLS key exchange (ML-KEM-768 + X25519)
+    - id: mlkem768x25519-sha256
+      category: ssh_kex
+      nist_status: ok
+      root_program_status: ok
+      severity: green
+      notes: OpenSSH hybrid post-quantum KEX (requires OpenSSH 9.9+)
+    - id: sntrup761x25519-sha512
+      category: ssh_kex
+      nist_status: ok
+      root_program_status: ok
+      severity: green
+      notes: OpenSSH Streamlined NTRU Prime hybrid KEX
+    - id: ML-DSA
+      category: signature
+      nist_status: ok
+      root_program_status: ok
+      severity: green
+      notes: NIST FIPS 204 post-quantum signature family
+    - id: P-384
+      category: asymmetric_key
+      nist_status: ok
+      root_program_status: ok
+      severity: green
+      notes: NIST P-384 / secp384r1 acceptable transitional key size
+    - id: RSA-3072
+      category: asymmetric_key
+      nist_status: deprecated
+      root_program_status: ok
+      severity: yellow
+      notes: Classical RSA-3072; acceptable short-term, plan PQC/P-384 migration
+    - id: P-256
+      category: asymmetric_key
+      nist_status: deprecated
+      root_program_status: watch_2027_03_15
+      severity: yellow
+      notes: Deprecated by NIST; CA keys must not be P-256 before 2027-03-15
+    - id: Ed25519
+      category: signature
+      nist_status: disallowed_2028
+      root_program_status: ok
+      severity: yellow
+      notes: Pure Ed25519 disallowed after 2027 (2028-01-01); migrate to ML-DSA hybrid when supported
+    - id: RSA-2048
+      category: asymmetric_key
+      nist_status: disallowed_2028
+      root_program_status: watch_2027_03_15
+      severity: red
+      notes: Legacy 112-bit classical security; replace immediately
+
+endpoints:
+  - id: gille-ai
+    hostname: gille.ai
+    port: 443
+    role: public-site
+    provider: cloudflare-edge
+    coverage: measured
+    expected_kex: X25519MLKEM768
+    expected_leaf_key: P-384
+    notes: Baseline 2026-12-31 GTS WE6 to Root R4, all P-384
+  - id: www-gille-ai
+    hostname: www.gille.ai
+    port: 443
+    role: public-site
+    provider: cloudflare-edge
+    coverage: measured
+    expected_kex: X25519MLKEM768
+    expected_leaf_key: P-384
+    notes: Baseline 2026-12-31 GTS WE6 to Root R4, all P-384
+  - id: munin-memory-gille-ai
+    hostname: munin-memory.gille.ai
+    port: 443
+    role: public-api
+    provider: cloudflare-tunnel
+    coverage: measured
+    expected_kex: X25519MLKEM768
+    expected_leaf_key: P-384
+    notes: Baseline 2026-12-31 LE YE1 P-384 chain with P-256 leaf (expires 2027-03-04); re-check after 2027-01-15
+  - id: heimdall-gille-ai
+    hostname: heimdall.gille.ai
+    port: 443
+    role: monitoring-ui
+    provider: cloudflare-tunnel
+    coverage: measured
+    expected_kex: X25519MLKEM768
+    expected_leaf_key: P-384
+    notes: Baseline 2026-12-31 LE YE1 P-384 chain with P-256 leaf (expires 2027-03-04); re-check after 2027-01-15
+  - id: inference-gille-ai
+    hostname: inference.gille.ai
+    port: 443
+    role: inference-gateway
+    provider: cloudflare-tunnel
+    coverage: scheduled
+    expected_kex: X25519MLKEM768
+    expected_leaf_key: P-384
+    notes: Public Cloudflare tunnel to M5 inference gateway
+  - id: tickets-gille-ai
+    hostname: tickets.gille.ai
+    port: 443
+    role: ticket-ui
+    provider: cloudflare-tunnel
+    coverage: scheduled
+    expected_kex: X25519MLKEM768
+    expected_leaf_key: P-384
+    notes: Public Cloudflare tunnel to Plane
+  - id: mimir-gille-ai
+    hostname: mimir.gille.ai
+    port: 443
+    role: archive-api
+    provider: cloudflare-tunnel
+    coverage: scheduled
+    expected_kex: X25519MLKEM768
+    expected_leaf_key: P-384
+    notes: Public Cloudflare tunnel to Mimir
+
+hosts:
+  - id: control-node
+    os: debian-13
+    coverage: measured
+    probes:
+      - ssh
+      - tailscale
+      - cloudflared
+      - openssh
+      - openssl
+    notes: Baseline 2026-12-31 PQ KEX only; OpenSSH 10.0p2, OpenSSL 3.5.10, Tailscale 1.106.6, cloudflared 2026.2.0 (BROKKR-201)
+  - id: m5
+    os: ubuntu-24.04
+    coverage: unmeasured
+    probes:
+      - ssh
+      - tailscale
+      - openssh
+      - openssl
+    notes: Not audited in 2026-12-31 pass due to Claude Code sandbox SSH restriction
+  - id: macbook
+    os: macos
+    coverage: unmeasured
+    probes:
+      - ssh
+      - tailscale
+    notes: Owner workstation; not an SSH server; requires local audit of ~/.ssh and macOS Keychain
+  - id: nas
+    os: debian
+    coverage: unmeasured
+    probes:
+      - ssh
+      - tailscale
+    notes: Storage node; pending baseline SSH and Tailscale peer version check
+
+signing_and_identities:
+  - id: sparkle-sagascript
+    kind: app-update-signing
+    algorithm: Ed25519
+    coverage: unmeasured
+    notes: Sparkle EdDSA signing key for Sagascript releases
+  - id: grimnir-control-keychain
+    kind: local-keychain-key
+    algorithm: unknown
+    coverage: unmeasured
+    notes: Key in macOS Keychain used by grimnir-control
+  - id: github-ssh-keys
+    kind: account-ssh-keys
+    algorithm: Ed25519
+    coverage: unmeasured
+    notes: GitHub authentication and commit signing keys
+  - id: huggingface-credentials
+    kind: account-tokens
+    algorithm: unknown
+    coverage: unmeasured
+    notes: Hugging Face SSH keys and API tokens
+  - id: owner-passkeys
+    kind: webauthn-passkeys
+    algorithm: P-256
+    coverage: unmeasured
+    notes: Hardware/platform passkeys (FIDO2/WebAuthn); track vendor PQC roadmap
+  - id: autonomy-owner-root
+    kind: policy-signing-key
+    algorithm: Ed25519
+    coverage: inventoried
+    notes: Owner-pinned authorization root in grimnir; plan ML-DSA hybrid migration before 2028-01-01
+
+code_scans:
+  - repo: sagascript
+    patterns:
+      - Ed25519
+      - P256
+      - ES256
+      - SecKeyCreateRandomKey
+    coverage: unmeasured
+  - repo: grimnir-control
+    patterns:
+      - Ed25519
+      - P256
+      - ES256
+      - SecKeyCreateRandomKey
+    coverage: unmeasured
+  - repo: skald
+    patterns:
+      - Ed25519
+      - P256
+      - ES256
+      - SecKeyCreateRandomKey
+    coverage: unmeasured
+  - repo: grimnir
+    patterns:
+      - Ed25519
+      - P256
+      - ES256
+    coverage: unmeasured
+  - repo: heimdall
+    patterns:
+      - Ed25519
+      - P256
+      - ES256
+    coverage: unmeasured

@@ -128,6 +128,11 @@ the annotation, not only the filename.
   EEPROM as the only flashed firmware, Brokkr's guarded nightly reboot (workload, package, load,
   terminal, unlock and alert-path guards, latch, post-boot and daily health checks), no agent
   deployment authority, and its specific host audit/reversal contract while Verdandi is stopped.
+- `docs/pqc-cbom.md` and `crypto/cbom.yaml` — Public-safe Post-Quantum & Cryptography mini-CBOM
+  inventory and policy table (`GRIM-285`): public TLS endpoints, symbolic hosts, signing/identity
+  keys, code-scan targets, NIST/root-program deadlines, software version floors, and honest
+  `unmeasured` coverage tracking; validated by `make test-pqc-cbom` with an anti-leak guard.
+  Advisory/read-only input; grants no autonomous mutation authority.
 - `docs/autonomy-constitution-v1.schema.json`, `docs/autonomous-mutation-journal-v1.schema.json`,
   `docs/autonomy-coverage-registry-v1.schema.json`, `docs/autonomy-coverage-registry-v1.json`,
   `docs/autonomy-owner-attestation-registry-v1.schema.json`, and
