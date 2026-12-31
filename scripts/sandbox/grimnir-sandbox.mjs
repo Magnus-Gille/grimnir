@@ -118,6 +118,29 @@ export function deterministicSshPort(repoName, profileName) {
   return SSH_PORT_BASE + (digest.readUInt16BE(0) % SSH_PORT_SPAN);
 }
 
+export function allocateSshPort(repoName, profileName, alias, sshConfigPath) {
+  const usedByOther = new Set();
+  if (sshConfigPath && fs.existsSync(sshConfigPath)) {
+    const content = fs.readFileSync(sshConfigPath, 'utf8');
+    const blockRe = /# BEGIN grimnir-sandbox (\S+)\n([\s\S]*?)# END grimnir-sandbox \1/g;
+    let m;
+    while ((m = blockRe.exec(content)) !== null) {
+      const blockAlias = m[1];
+      const portMatch = m[2].match(/^\s*Port\s+(\d+)/m);
+      if (!portMatch) continue;
+      const p = Number.parseInt(portMatch[1], 10);
+      if (blockAlias === alias) return p;
+      usedByOther.add(p);
+    }
+  }
+  const base = deterministicSshPort(repoName, profileName);
+  for (let offset = 0; offset < SSH_PORT_SPAN; offset += 1) {
+    const candidate = SSH_PORT_BASE + (((base - SSH_PORT_BASE) + offset) % SSH_PORT_SPAN);
+    if (!usedByOther.has(candidate)) return candidate;
+  }
+  throw new Error(`No free sandbox SSH ports in range ${SSH_PORT_BASE}-${SSH_PORT_BASE + SSH_PORT_SPAN - 1}`);
+}
+
 export function sshHostAlias(repoName, profileName, defaultProfile) {
   return profileName === defaultProfile
     ? `sandbox-${repoName}`
@@ -215,12 +238,12 @@ export function buildLaunchPlan(repoName, requestedProfile = null, options = {})
     throw new Error(`Invalid egress mode "${egressMode}" (expected audit or enforce)`);
   }
 
-  const port = deterministicSshPort(repoName, profileName);
   const alias = sshHostAlias(repoName, profileName, manifest.default_profile);
   const containerName = containerNameFor(repoName, profileName);
   const homeDir = options.homeDir || os.homedir();
   const keyPath = path.join(homeDir, '.config', 'grimnir-sandbox', 'keys', `${repoName}_${profileName}_ed25519`);
   const sshConfigPath = path.join(homeDir, '.ssh', 'config.d', 'grimnir-sandboxes');
+  const port = allocateSshPort(repoName, profileName, alias, sshConfigPath);
 
   const mounts = [
     {
